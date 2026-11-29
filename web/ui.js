@@ -767,6 +767,17 @@ function renderDiscordBots(bots) {
     renderBotRecordings(bot, settings);
 
     servers.append(discordElement('h4', 'Servidores vinculados'));
+    if (bot.reviewPending === true) {
+      const review = discordElement('p');
+      review.id = 'discord-link-review-' + bot.slot;
+      review.className = 'status-warning';
+      review.setAttribute('role', 'note');
+      review.append(discordElement('strong', 'Vínculo antigo inativo, aguardando revisão.'),
+        ' Para recuperar o canal, os cargos e as regras, execute um novo ', discordElement('code', '/bless'),
+        ' no mesmo servidor com o bot escolhido e confirme na conta PIA originalmente vinculada.');
+      card.setAttribute('aria-describedby', review.id);
+      servers.append(review);
+    }
     const guilds = new Map();
     if (!bot.guilds?.length) servers.append(discordElement('p', 'Nenhum servidor vinculado a este bot. Use /bless no servidor do Discord.'));
     for (const guild of bot.guilds ?? []) {
