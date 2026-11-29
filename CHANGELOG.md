@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 0009 — Changelog e guias de uso no site da PIA Server
+
+- Disponibiliza a página pública `/changelog` com as novidades de cada versão explicadas para quem usa a PIA.
+- Disponibiliza a central pública `/ajuda` e a seção **Guias e Ajuda** (`#help`) no painel autenticado, com instruções de uso do MCP, do PIA Bot (incluindo o comando `/bless` e `/autorecord`) e da PIA Desktop.
+- Apresenta o endereço oficial de instalação do PIA Bot no Discord (`https://pia.travelrpg.com/discord-pia-bot`) e links rápidos no cartão de login e no menu da conta.
+
 ### 0006 — Conectores Discord e gravações por bot (em desenvolvimento)
 
 - Em Conectores → Discord, cada bot passa a ter um card com sua conta Google, pasta do Drive, gravações pendentes e regras por servidor. O bot principal legado entra na mesma lista com os vínculos existentes.

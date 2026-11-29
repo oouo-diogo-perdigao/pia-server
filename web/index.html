@@ -16,6 +16,7 @@
     <h2 id="login-title">Entrar na PIA Server</h2>
     <p>Acesse suas contas, gravações e computadores em um só lugar.</p>
     <a href="/auth/google" class="google-signin"><img src="/google-signin.png" alt=""> Continuar com Google</a>
+    <nav class="pia-login-links" aria-label="Ajuda e novidades"><a href="/changelog">Novidades (Changelog)</a> · <a href="/ajuda">Guias de uso</a></nav>
     <p class="pia-legal-footer pia-legal-footer--server">Ao continuar, você concorda com os <a href="/termos">Termos de Serviço</a> e declara ter lido a <a href="/privacidade">Política de Privacidade</a>.</p>
   </section>
 </main>
@@ -31,6 +32,7 @@
       <a href="#secretary" class="rail-icon" title="Secretária" aria-label="Secretária"><img src="/secretary.svg" width="28" height="28" alt=""></a>
       {{rail:devices}}
       {{rail:mcp}}
+      {{rail:help}}
       {{rail:admin}}
     </nav>
     <div class="rail-bottom">
@@ -39,6 +41,10 @@
         <summary id="account" class="account-avatar" aria-label="Minha conta" title="Minha conta"><img id="account-picture" alt="" referrerpolicy="no-referrer" hidden><span id="account-initial"></span></summary>
         <div class="account-actions">
           <span id="account-email"></span>
+          <ul class="account-legal" aria-label="Ajuda e novidades">
+            <li><a href="/changelog" class="account-link">{{icon:Sparkles}} Novidades (Changelog)</a></li>
+            <li><a href="/ajuda" class="account-link">{{icon:CircleHelp}} Guias de uso</a></li>
+          </ul>
           <ul class="account-legal" aria-label="Documentos legais">
             <li><a href="/privacidade" class="account-link">{{icon:ShieldCheck}} Política de Privacidade</a></li>
             <li><a href="/termos" class="account-link">{{icon:FileText}} Termos de Serviço</a></li>
@@ -250,6 +256,7 @@
       <button id="taverns-remove" type="button">Remover bot</button>
     </div>
   </section>
+  {{help-section}}
   </div>
 </main>
 <script type="module" src="/ui.js"></script>

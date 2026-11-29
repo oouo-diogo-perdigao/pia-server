@@ -51,6 +51,9 @@
 .pia-login-options summary { cursor: pointer; font-size: .85rem; text-align: center; }
 .pia-login-options label { margin-top: .75rem; }
 .pia-login-code { display: block; color: #eee8ff; font: 700 1.7rem monospace; letter-spacing: .22em; }
+.pia-login-links { margin-top: 1rem; font-size: .8667rem; color: #c6bed8; }
+.pia-login-links a { color: #d4c4ff; text-decoration: underline; }
+.pia-login-links a:hover { color: #f3edff; text-decoration-thickness: 2px; }
 
 /* Rodapé legal (RF05), especificação de UX seção 2.2: bloco idêntico ao de
    src/pia/frontend/login.css no desktop. F2-04, F2-05, F2-07.
