@@ -104,6 +104,51 @@ test('a aba Gravações mantém o processamento e o único seletor Drive fica em
   assert.match(css, /@media \(max-width: 760px\)\s*\{\s*\.discord-bot-columns \{ grid-template-columns: minmax\(0, 1fr\)/);
 });
 
+test('aviso de revisão descreve apenas o card sinalizado e acompanha o bot após atualização', async () => {
+  const legacySlot = 'e2d3171b-c22b-4d30-aed7-ed24778c7f8d';
+  const main = bot('primary', 'Bot A', { guilds: [guild('Servidor A')], reviewPending: false });
+  const legacy = bot(legacySlot, 'Bot B', { guilds: [guild('Servidor B')], reviewPending: true });
+  const page = simulate(() => undefined, { discordBots: [main, legacy] });
+  const noticeIn = (card) => find(card, (node) => node.getAttribute?.('role') === 'note');
+  const cards = () => page.element('discord-bots').children;
+  page.select('discord');
+  await page.ui.refresh();
+
+  const [cardA, cardB] = cards();
+  assert.equal(noticeIn(cardA), undefined);
+  assert.equal(cardA.getAttribute('aria-describedby'), undefined);
+  const notice = noticeIn(cardB);
+  assert.ok(notice);
+  assert.equal(cardB.getAttribute('aria-describedby'), notice.id);
+  assert.equal(notice.getAttribute('tabindex'), undefined);
+  assert.equal(notice.onclick, undefined);
+  assert.match(notice.textContent, /Vínculo antigo inativo, aguardando revisão\./);
+  assert.match(notice.textContent, /recuperar o canal, os cargos e as regras/);
+  assert.match(notice.textContent, /novo \/bless no mesmo servidor com o bot escolhido/);
+  assert.match(notice.textContent, /confirme na conta PIA originalmente vinculada/);
+  assert.doesNotMatch(notice.textContent, /Servidor A|Servidor B|Bot A|Bot B|[\w.+-]+@[\w.-]+/);
+  assert.equal(button(cardB, 'Salvar bot').getAttribute('tabindex'), undefined);
+
+  const serverA = find(cardA, (node) => node.tag === 'details');
+  serverA.open = true;
+  page.state.discordBots = [{ ...legacy, reviewPending: false }, { ...main, reviewPending: true }];
+  await page.element('refresh-discord-bots').click();
+  const [updatedB, updatedA] = cards();
+  assert.equal(noticeIn(updatedB), undefined);
+  assert.equal(updatedB.getAttribute('aria-describedby'), undefined);
+  assert.equal(updatedA.getAttribute('aria-describedby'), noticeIn(updatedA).id);
+  assert.notEqual(noticeIn(updatedA).id, notice.id);
+  assert.equal(find(updatedA, (node) => node.tag === 'details').open, true);
+  assert.equal(find(updatedB, (node) => node.tag === 'details').open, false);
+
+  page.state.discordBots = [{ ...main, reviewPending: 'true' }, bot(legacySlot, 'Bot B')];
+  await page.ui.refresh();
+  for (const card of cards()) {
+    assert.equal(noticeIn(card), undefined);
+    assert.equal(card.getAttribute('aria-describedby'), undefined);
+  }
+});
+
 test('revela tokens por slot e pelo Taverns; preserva digitação e não reenvia credencial apenas revelada', async () => {
   const page = simulate((path, data) => path === 'connectors/bot-credential' ? {
     token: 'credencial-fictícia-' + (data.slot || data.provider),
