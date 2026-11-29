@@ -3,6 +3,7 @@ import { recordingFolder } from './recording_format.js';
 import { approveDeviceLogin, beginDeviceLogin, deviceLoginDetails, pollDeviceLogin } from './device_login.js';
 import { issueMcpToken } from './mcp_tokens.js';
 import { confirmGuildLink, guildLinkRequest } from './discord_guild_links.js';
+import { discordBots, saveDiscordBot, saveDiscordGuild, testDiscordGuild } from './discord_bots.js';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { delimiter, resolve } from 'node:path';
@@ -11,7 +12,7 @@ import { createPodcastWorker } from './podcast_worker.js';
 import { resolvePodcastConfig } from './podcast_config.js';
 import { createServerRecordingRunner, isServerRecording } from './server_recording.js';
 import { accountProfile, begin, cookie, finish, oauthReady, origin } from './auth.js';
-import { identify, migrate, pool, seal, unseal } from './db.js';
+import { identify, migrate, pool, unseal } from './db.js';
 import { DiscordRecorder } from './recorder.js';
 import { createFolder, recordingDestination, recordingFolderPath, recordingFolders } from './drive.js';
 import { needsSidecar, prepareRecording, processRecording, processRecordingSidecar, recordings, recover, saveRecordingEdits } from './queue.js';
@@ -42,11 +43,7 @@ import {
 } from './admin_routes.js';
 
 const runtimes = new Map();
-const discordSlots = {
-  primary: { token: 'discord_token', id: 'discord_bot_id' },
-  dark: { token: 'discord_dark_token', id: 'discord_dark_bot_id' },
-};
-const runtimeKey = (id, slot) => slot === 'dark' ? id + ':dark' : id;
+const runtimeKey = (id, slot = 'primary') => slot === 'primary' ? id : id + ':' + slot;
 const recovered = new Set();
 let tick, closing = false;
 const publicFiles = new Map([
@@ -86,14 +83,12 @@ async function body(req, limit = 65536) {
   return data;
 }
 
-function status(account, req) {
+async function status(account, req) {
   const runtime = runtimes.get(account.id)?.runtime;
   return {
     ...accountProfile(account), ...accountStatusFlags(account, req), discordConfigured: Boolean(account.discord_token),
     discordConnected: runtime?.client.isReady() || false, discordError: runtime?.error || '',
-    discordDarkConfigured: Boolean(account.discord_dark_token),
-    discordDarkConnected: runtimes.get(runtimeKey(account.id, 'dark'))?.runtime.client.isReady() || false,
-    discordDarkError: runtimes.get(runtimeKey(account.id, 'dark'))?.runtime.error || '',
+    discordBots: await discordBots(account, (slot) => runtimes.get(runtimeKey(account.id, slot))?.runtime),
     driveConnected: Boolean(account.drive_refresh), folderId: recordingFolder(account), folderName: account.recording_folder_name,
     recordingDriveAccount: account.recording_drive_account, rules: account.rules,
     recordings: recordings(account).map(({ meta }) => ({
@@ -130,7 +125,7 @@ async function mcp(data, account, res) {
     const tool = data.params?.name;
     try {
       let value;
-      if (tool === 'pia_server_status') value = status(account);
+      if (tool === 'pia_server_status') value = await status(account);
       else if (tool === 'pia_devices') value = await devices(account);
       else if (tool === 'pia_device_capture') value = await enqueue(account, args.device, args.action);
       else if (tool === 'pia_device_job') value = await jobStatus(account, args.job);
@@ -306,7 +301,7 @@ async function route(req, res) {
     return json(res, 403, { error: ADMIN_VPN_ERROR });
   }
   if (req.method === 'GET' && path === '/api/status') {
-    const snapshot = status(account, req);
+    const snapshot = await status(account, req);
     if (snapshot.pro) {
       try {
         const { missing } = await podcastConfig(account);
@@ -349,40 +344,14 @@ async function route(req, res) {
     await pool.query('UPDATE pia_server.accounts SET rules=$2 WHERE id=$1', [account.id, JSON.stringify(rules)]);
     return json(res, 200, { ok: true, rules });
   }
-  if (path === '/api/discord') {
-    const slot = data.slot ?? 'primary';
-    if (typeof slot !== 'string' || !Object.hasOwn(discordSlots, slot)) throw new Error('Bot Discord inválido.');
-    const fields = discordSlots[slot];
-    if (slot === 'dark' && data.remove === true) {
-      await pool.query('UPDATE pia_server.accounts SET discord_dark_token=NULL, discord_dark_bot_id=NULL WHERE id=$1', [account.id]);
-      return json(res, 200, { ok: true });
-    }
-    const token = typeof data.token === 'string' ? data.token.trim() : '';
-    if (typeof token !== 'string' || !/^[\w.-]{30,180}$/.test(token)) throw new Error('Token do bot inválido.');
-    const check = await fetch('https://discord.com/api/v10/users/@me', {
-      headers: { Authorization: 'Bot ' + token }, signal: AbortSignal.timeout(10000),
-    });
-    const bot = check.ok && await check.json();
-    if (!bot?.bot || typeof bot.id !== 'string') throw new Error('O Discord não aceitou o token do bot.');
-    const db = await pool.connect();
-    try {
-      await db.query('BEGIN');
-      await db.query("SELECT pg_advisory_xact_lock(hashtextextended('pia-discord-bot:' || $1, 0))", [bot.id]);
-      const duplicate = await db.query(`SELECT 1 FROM pia_server.accounts
-        WHERE (discord_bot_id=$1 AND (id<>$2 OR $3<>'primary'))
-           OR (discord_dark_bot_id=$1 AND (id<>$2 OR $3<>'dark'))`, [bot.id, account.id, slot]);
-      if (duplicate.rowCount) throw new Error('Este bot já está cadastrado em outra conexão.');
-      await db.query(`UPDATE pia_server.accounts SET ${fields.token}=$2, ${fields.id}=$3 WHERE id=$1`,
-        [account.id, seal(token), bot.id]);
-      await db.query('COMMIT');
-    } catch (error) {
-      await db.query('ROLLBACK');
-      if (error.code === '23505') throw new Error('Este bot já está cadastrado em outra conexão.');
-      throw error;
-    } finally {
-      db.release();
-    }
-    return json(res, 200, { ok: true });
+  if (path === '/api/discord') return json(res, 200, await saveDiscordBot(account, data));
+  if (path === '/api/discord/guild' || path === '/api/discord/guild/test') {
+    if (typeof data.slot !== 'string') throw new Error('Selecione o bot Discord.');
+    const runtime = runtimes.get(runtimeKey(account.id, data.slot))?.runtime;
+    const result = path.endsWith('/test')
+      ? await testDiscordGuild(account, runtime, data.guildId)
+      : await saveDiscordGuild(account, runtime, data);
+    return json(res, 200, result);
   }
   if (path === '/api/recording-folders') return json(res, 200, await recordingFolders(account, data));
   if (path === '/api/recording-folder') {
@@ -494,7 +463,14 @@ const serverRecording = createServerRecordingRunner({
 });
 async function reconcile() {
   await monitor();
-  const { rows: links } = await pool.query('SELECT guild_id, bot_account_id, bot_slot, account_id FROM pia_server.discord_guild_links');
+  const { rows: links } = await pool.query('SELECT * FROM pia_server.discord_guild_links');
+  const { rows: bots } = await pool.query('SELECT account_id, slot, token FROM pia_server.discord_bots');
+  const configurations = new Map();
+  for (const bot of bots) {
+    if (!configurations.has(bot.account_id)) configurations.set(bot.account_id, []);
+    configurations.get(bot.account_id).push([bot.slot, bot.token]);
+  }
+  const activeKeys = new Set();
   const { rows } = await pool.query('SELECT * FROM pia_server.accounts');
   const accounts = new Map(rows.map((account) => [account.id, account]));
   const destinations = new Map();
@@ -502,16 +478,18 @@ async function reconcile() {
     if (!accounts.has(link.account_id)) continue;
     const key = runtimeKey(link.bot_account_id, link.bot_slot);
     if (!destinations.has(key)) destinations.set(key, new Map());
-    destinations.get(key).set(link.guild_id, accounts.get(link.account_id));
+    const destination = accounts.get(link.account_id);
+    destinations.get(key).set(link.guild_id, { ...destination, default_channel_id: link.default_channel_id,
+      rules: link.bot_slot === 'primary' ? destination.rules : link.rules ?? [] });
   }
   for (const account of rows) {
     if (closing) return;
     if (!recovered.has(account.id)) { recover(account); recovered.add(account.id); }
-    for (const [slot, fields] of Object.entries(discordSlots)) {
+    for (const [slot, encrypted] of [['primary', account.discord_token], ...(configurations.get(account.id) ?? [])]) {
       const key = runtimeKey(account.id, slot);
       const routes = destinations.get(key) || new Map();
       const previous = runtimes.get(key);
-      const encrypted = account[fields.token];
+      if (encrypted) activeKeys.add(key);
       if (previous?.encrypted !== encrypted) {
         previous?.runtime.close();
         runtimes.delete(key);
@@ -555,6 +533,11 @@ async function reconcile() {
       (next ? processRecording(account, next) : processRecordingSidecar(account, sidecar)).catch(() => console.error('Falha na fila de gravação.'))
         .finally(() => uploads.delete(account.id));
     }
+  }
+  for (const [key, { runtime }] of runtimes) {
+    if (activeKeys.has(key)) continue;
+    runtime.close();
+    runtimes.delete(key);
   }
 }
 

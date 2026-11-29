@@ -104,9 +104,10 @@
   <section data-page="recordings">
     <h2>Regras de gravação</h2>
     <p>Sem regras, o bot não grava. Use os IDs copiados com o modo desenvolvedor do Discord. O canal de aviso precisa ser visível aos participantes. Uma lista vazia de participantes permite iniciar quando qualquer pessoa completar o mínimo.</p>
-    <label>Regras em JSON <textarea id="rules" rows="12" spellcheck="false"></textarea></label>
+    <label>Regras da PIA principal em JSON <textarea id="rules" rows="12" spellcheck="false"></textarea></label>
     <button id="example">Inserir exemplo</button>
     <button id="save-rules" disabled>Salvar regras</button>
+    <div id="discord-bot-rules"></div>
   </section>
   <section data-page="recordings">
     <h2>Gravações e uploads</h2>
@@ -220,15 +221,18 @@
           </button>
       </div>
       <button id="save-discord">Conectar bot</button>
-      <label>ID do canal padrão <input id="discord-channel" inputmode="numeric"></label>
+      <label>ID do canal padrão do conector <input id="discord-channel" inputmode="numeric"></label>
       <button id="discord-save-channel">Salvar canal</button>
       <button id="discord-link">Habilitar /link para administradores</button>
       <button id="discord-test">Enviar mensagem de teste</button>
       <button id="discord-remove">Remover bot</button>
-      <h4>PIA Dark <span id="discord-dark-state" role="status"></span></h4>
-      <label>Token da PIA Dark <input id="discord-dark" type="password" autocomplete="new-password"></label>
-      <button id="save-discord-dark" type="button">Conectar PIA Dark</button>
-      <button id="remove-discord-dark" type="button" hidden>Desconectar PIA Dark</button>
+      <h4>Bots e servidores</h4>
+      <button id="refresh-discord-bots" type="button">Atualizar conexões</button>
+      <div id="discord-bots"></div>
+      <h4>Adicionar bot</h4>
+      <label>Nome <input id="discord-new-name" maxlength="80"></label>
+      <label>Token <input id="discord-new-token" type="password" autocomplete="new-password"></label>
+      <button id="add-discord-bot" type="button">Adicionar bot</button>
     </div>
     <div class="connector-panel" data-connector-panel="taverns" hidden><h3>Taverns <span id="taverns-state"></span></h3>
       <div class="secret-field">
