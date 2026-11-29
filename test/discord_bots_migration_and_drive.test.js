@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 process.env.PIA_ENCRYPTION_KEY ||= '33'.repeat(32);
 process.env.PIA_ADMIN_EMAIL ||= 'admin@example.invalid';
 const { migrate, pool, seal, unseal } = await import('../src/db.js');
-const { saveDiscordBot, saveDiscordGuild, discordBots } = await import('../src/discord_bots.js');
+const { saveDiscordBot, saveDiscordGuild, discordBots, hasSharedLinkInReview } = await import('../src/discord_bots.js');
 const { botCredential, hasGoogleDriveAccess, isSecondaryGoogle, publicConnectors, registry, runtime } = await import('../src/connectors.js');
 const { botRecordingDestination, guildAccount, requestGuildLink } = await import('../src/discord_guild_links.js');
 const { recordingDestination, recordingFolderPath } = await import('../src/drive.js');
@@ -279,9 +279,10 @@ test('status e reconcile reais: metadados por bot, fila secundária sem Google p
   assert.deepEqual(destination.rules, []);
   assert.equal(uploaded, items[0]);
   const status = indexFunction('async function status(', 'const mcpTools =', {
-    ...deps, discordBots, accountProfile: () => ({}), accountStatusFlags: () => ({}), recordingFolder,
+    ...deps, discordBots, hasSharedLinkInReview, accountProfile: () => ({}), accountStatusFlags: () => ({}), recordingFolder,
   }, 'status');
   const snapshot = await status({ id: 1 }, {});
+  assert.equal(snapshot.sharedDiscordLinkInReview, false);
   assert.equal(snapshot.recordings[0].botSlot, 'primary');
   assert.equal(snapshot.recordings[0].guildId, guild);
   assert.equal(snapshot.recordings[0].folderId, 'bot-folder');
