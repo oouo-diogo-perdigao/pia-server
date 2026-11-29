@@ -60,6 +60,7 @@ summary { cursor: pointer; font-weight: 600; }
 .secret-field label { flex: 1; min-width: 0; }
 .secret-field button { display: grid; place-items: center; min-height: 2.5rem; margin-block: .5rem; }
 .secret-field button[aria-pressed="true"] { background: #52417b; }
+.secret-field button[aria-disabled="true"] { cursor: progress; }
 
 .brand { display: flex; align-items: center; gap: .55rem; }
 aside { display: flex; flex-direction: column; align-items: center; padding: .65rem .4rem; gap: 1rem; }
