@@ -211,3 +211,18 @@ test('two bots can record different rooms in one guild and reserve each room onl
   assert.ok(reused);
   reused.connection.emit(VoiceConnectionStatus.Destroyed);
 });
+
+test('a rule edited after evaluation is checked again before the recording notice', async (t) => {
+  const { pool } = await import('../src/db.js');
+  const updated = { ...rule, triggerRoles: [roleId] };
+  t.mock.method(pool, 'query', async () => ({ rows: [{
+    id: 'owner', pro: true, server_processing: true, rules: [updated],
+  }] }));
+  const recorder = Object.assign(Object.create(DiscordRecorder.prototype), {
+    account: { id: 'owner' }, slot: 'primary',
+    client: { channels: { fetch: () => assert.fail('A nova regra exige um cargo ausente') } },
+  });
+  const members = new Collection([['one', { user: { bot: false } }], ['two', { user: { bot: false } }]]);
+  const session = await recorder.startRecording(recorder.account, rule, { members });
+  assert.equal(session, undefined);
+});

@@ -382,10 +382,12 @@ export class DiscordRecorder {
     const destination = async () => {
       if (this.closed) return;
       const current = await guildAccount(this.account.id, rule.guildId, this.slot);
-      if (current?.id === account.id && hasRecordingDestination(current) &&
-          (requester || current.rules.some((item) => item.channelId === rule.channelId))) return current;
+      if (current?.id !== account.id || !hasRecordingDestination(current)) return;
+      const configured = requester ? rule : current.rules.find((item) => item.channelId === rule.channelId);
+      if (!configured || configured.noticeChannelId !== rule.noticeChannelId) return;
+      if (meetsRecordingRule(humanMembers(channel), configured, requester)) return { account: current, rule: configured };
     };
-    if (!await destination() || !meetsRecordingRule(humanMembers(channel), rule, requester)) return;
+    if (!await destination()) return;
     const notice = rule.noticeChannelId && await this.client.channels.fetch(rule.noticeChannelId);
     if (!notice?.isSendable() || notice.guildId !== rule.guildId) throw new Error('A PIA precisa enviar o aviso no chat do canal antes de gravar.');
     const announcement = await notice.send({ content: usesServerProcessing(account) ? SERVER_NOTICE : NOTICE, allowedMentions: { parse: [] } });
@@ -404,11 +406,11 @@ export class DiscordRecorder {
             allowedMentions: { parse: [] } });
         } catch (error) { console.error('Discord: painel mantido no canal de aviso, código ' + (error.code || 'request')); }
       }
-      if (!meetsRecordingRule(humanMembers(channel), rule, requester)) {
+      if (!meetsRecordingRule(humanMembers(channel), current.rule, requester)) {
         connection.destroy();
         return;
       }
-      const session = new Recording(current, connection, rule, channel, requester, panelMessage, this);
+      const session = new Recording(current.account, connection, current.rule, channel, requester, panelMessage, this);
       this.sessions.set(channel.id, session);
       this.blocked.add(channel.id);
       connection.on(VoiceConnectionStatus.Disconnected, () => session.finish('Conexão de voz interrompida.'));

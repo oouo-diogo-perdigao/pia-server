@@ -162,8 +162,12 @@ export async function storageCredential(account, { id, reveal }) {
     { accessKey: secret.access_key || '', hasSecret: Boolean(secret.secret_key) };
 }
 
+export function isSecondaryGoogle(driveAccount) {
+  return Boolean(driveAccount && driveAccount !== primaryGoogle);
+}
+
 export function hasGoogleDriveAccess(account, driveAccount, state) {
-  if (!driveAccount || driveAccount === primaryGoogle) return Boolean(account.drive_refresh);
+  if (!isSecondaryGoogle(driveAccount)) return Boolean(account.drive_refresh);
   return Boolean(state?.secrets?.['token:google:' + driveAccount]?.refresh_token);
 }
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 0006 — Conectores Discord e gravações por bot (em desenvolvimento)
+
+- Em Conectores → Discord, cada bot passa a ter um card com sua conta Google, pasta do Drive, gravações pendentes e regras por servidor. O bot principal legado entra na mesma lista com os vínculos existentes.
+- Os conectores Discord e Taverns permitem mostrar e ocultar o token do bot na sessão autenticada.
+- O vínculo de servidores passa a usar `/bless`. O comando `/autorecord on` aceita gatilhos por usuário ou cargo e conta somente participantes humanos. O comando `/autorecord view` mostra sala, autoria e condições de início e fim de cada regra.
+
 ### 0003 — Plano Pro e enquete no Discord (em desenvolvimento)
 - A imagem inclui Python 3.12 e a revisão do worker usada pelo servidor. O processamento Pro exige contexto autenticado da API de IA e registra a pendência quando ele está ausente.
 - A API administrativa exige sessão de administrador e origem na VPN autorizada. A administração lista contas e permite alterar o plano Pro.

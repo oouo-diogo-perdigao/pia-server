@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, beforeEach, describe, mock, test } from 'node:test';
 
 process.env.PIA_ENCRYPTION_KEY ||= '22'.repeat(32);
@@ -333,8 +334,18 @@ for (const mode of modes) {
       return { status: response.status, bytes, failed };
     }
 
-    test('pure streaming: no file is created (fs spies, tmpdir and cwd unchanged) during a 20 MiB download', async () => {
+    test('pure streaming: no file is created (fs spies, tmpdir and cwd unchanged) during a 20 MiB download', async (t) => {
       const id = await generation('a', [upstream.base + '/stream']);
+      // Other test processes also create temporary directories during the download.
+      const sandbox = fs.mkdtempSync(join(tmpdir(), 'pia-stream-test-'));
+      const key = process.platform === 'win32' ? 'TEMP' : 'TMPDIR';
+      const previous = process.env[key];
+      process.env[key] = sandbox;
+      t.after(() => {
+        if (previous === undefined) delete process.env[key];
+        else process.env[key] = previous;
+        fs.rmSync(sandbox, { recursive: true, force: true });
+      });
       const listing = () => [fs.readdirSync(tmpdir()).sort().join('|'), fs.readdirSync(process.cwd()).sort().join('|')];
       const beforeFiles = listing();
       const spies = [

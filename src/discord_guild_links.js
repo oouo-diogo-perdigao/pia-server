@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { pool } from './db.js';
 import { hash } from './state.js';
-import { hasGoogleDriveAccess, registry } from './connectors.js';
+import { hasGoogleDriveAccess, isSecondaryGoogle, registry } from './connectors.js';
 import { recordingFolder } from './recording_format.js';
 
 const validToken = (token) => typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token);
@@ -90,7 +90,11 @@ export async function guildAccount(botAccount, guild, slot = 'primary') {
     JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
     WHERE l.bot_account_id=$1 AND l.guild_id=$2 AND l.bot_slot=$3`, [botAccount, guild, slot]);
   const account = rows[0];
-  if (account) account.drive_ready = hasGoogleDriveAccess(account, account.bot_recording_drive_account, await registry(account));
+  if (account) {
+    const identity = account.bot_recording_drive_account;
+    const state = isSecondaryGoogle(identity) ? await registry(account) : undefined;
+    account.drive_ready = hasGoogleDriveAccess(account, identity, state);
+  }
   return account;
 }
 

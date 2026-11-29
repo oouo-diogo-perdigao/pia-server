@@ -1,3 +1,4 @@
+import { PGlite } from '@electric-sql/pglite';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -7,16 +8,10 @@ process.env.PIA_ENCRYPTION_KEY ||= '33'.repeat(32);
 process.env.PIA_ADMIN_EMAIL ||= 'admin@example.invalid';
 const { migrate, pool, seal, unseal } = await import('../src/db.js');
 const { saveDiscordBot, saveDiscordGuild, discordBots } = await import('../src/discord_bots.js');
-const { botCredential, hasGoogleDriveAccess, publicConnectors, registry, runtime } = await import('../src/connectors.js');
+const { botCredential, hasGoogleDriveAccess, isSecondaryGoogle, publicConnectors, registry, runtime } = await import('../src/connectors.js');
 const { botRecordingDestination, guildAccount, requestGuildLink } = await import('../src/discord_guild_links.js');
 const { recordingDestination, recordingFolderPath } = await import('../src/drive.js');
 const { recordingFolder } = await import('../src/recording_format.js');
-
-// PostgreSQL em memória: npm install --no-save --package-lock=false --ignore-scripts @electric-sql/pglite
-const { PGlite } = await import('@electric-sql/pglite').catch((error) => {
-  if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
-  return {};
-});
 
 const guild = '100000000000000001';
 const channel = '100000000000000002';
@@ -45,7 +40,7 @@ async function database(t) {
   return db;
 }
 
-test('migração real: cópia, colisões preservadas, regras por guild, reexecução e backfill único', { skip: !PGlite && 'Instale @electric-sql/pglite para validar o SQL.' }, async (t) => {
+test('migração real: cópia, colisões preservadas, regras por guild, reexecução e backfill único', async (t) => {
   const db = await database(t);
   await db.exec(`CREATE SCHEMA pia_server;
     CREATE TABLE pia_server.accounts (
@@ -103,7 +98,7 @@ test('migração real: cópia, colisões preservadas, regras por guild, reexecu�
   assert.equal(unseal((await db.query('SELECT discord_token FROM pia_server.accounts WHERE id=2')).rows[0].discord_token), 'fixture-origin');
 });
 
-test('todos os slots: renomear, atualizar token, evitar troca de identidade/duplicidade, remover vínculos e isolar conta', { skip: !PGlite }, async (t) => {
+test('todos os slots: renomear, atualizar token, evitar troca de identidade/duplicidade, remover vínculos e isolar conta', async (t) => {
   const db = await database(t);
   await migrate();
   await db.exec(`INSERT INTO pia_server.accounts(email) VALUES('other@example.invalid');`);
@@ -132,7 +127,7 @@ test('todos os slots: renomear, atualizar token, evitar troca de identidade/dupl
   assert.equal((await db.query('SELECT discord_id FROM pia_server.discord_bots')).rows[0].discord_id, botId);
 });
 
-test('credencial por conta/slot, listagens sem segredo, regras primary, publicação e Drive secundário', { skip: !PGlite }, async (t) => {
+test('credencial por conta/slot, listagens sem segredo, regras primary, publicação e Drive secundário', async (t) => {
   const db = await database(t);
   await migrate();
   await db.exec(`INSERT INTO pia_server.accounts(email,folder_id,connectors_initialized) VALUES('second@example.invalid','device-folder',true);
@@ -185,7 +180,7 @@ test('credencial por conta/slot, listagens sem segredo, regras primary, publica�
   assert.equal((await registry({ id: 1 })).secrets['token:google:secondary'].refresh_token, 'fixture-refresh');
 });
 
-test('rotas reais: Drive por bot exige sessão, origem e propriedade; falha externa não altera pasta', { skip: !PGlite }, async (t) => {
+test('rotas reais: Drive por bot exige sessão, origem e propriedade; falha externa não altera pasta', async (t) => {
   const db = await database(t);
   await migrate();
   await db.exec(`UPDATE pia_server.accounts SET connectors_initialized=true WHERE id=1;
@@ -242,7 +237,7 @@ test('rotas reais: Drive por bot exige sessão, origem e propriedade; falha exte
   assert.equal(JSON.stringify((await call('GET', '/api/connectors')).value).includes(candidateToken), false);
 });
 
-test('status e reconcile reais: metadados por bot, fila secundária sem Google principal e runtime removido', { skip: !PGlite }, async (t) => {
+test('status e reconcile reais: metadados por bot, fila secundária sem Google principal e runtime removido', async (t) => {
   const db = await database(t);
   await migrate();
   await db.exec('UPDATE pia_server.accounts SET connectors_initialized=true WHERE id=1;');
@@ -266,7 +261,7 @@ test('status e reconcile reais: metadados por bot, fila secundária sem Google p
   const deps = { monitor: async () => {}, pool, registry: async () => state, runtimeKey: (id, slot = 'primary') => id + ':' + slot,
     botRecordingDestination, closing: false, recovered: new Set(), recover() {}, runtimes,
     unseal, DiscordRecorder: Recorder, recordings: () => items, isServerRecording: () => false,
-    uploads: new Set(), hasGoogleDriveAccess, needsSidecar: () => false,
+    uploads: new Set(), hasGoogleDriveAccess, isSecondaryGoogle, needsSidecar: () => false,
     processRecording: async (account, item) => { uploaded = item; },
   };
   const reconcile = indexFunction('async function reconcile()', 'await migrate();', deps, 'reconcile');
@@ -285,6 +280,14 @@ test('status e reconcile reais: metadados por bot, fila secundária sem Google p
   assert.equal(snapshot.recordings[0].driveAccount, 'secondary');
   assert.deepEqual(snapshot.recordings[0].publication, { status: 'pending' });
   assert.equal(JSON.stringify(snapshot).includes(candidateToken), false);
+  const published = Array.from({ length: 51 }, (_, i) => ({ meta: {
+    id: 'published-' + i, startedAt: '2026-06-01', publication: { status: 'published' },
+  } }));
+  items.push(...published);
+  const history = await status({ id: 1 }, {});
+  assert.equal(history.recordings.filter((item) => item.publication?.status === 'published').length, 50);
+  assert.ok(history.recordings.some((item) => item.id === snapshot.recordings[0].id && item.publication?.status === 'pending'));
+  items.splice(1);
   const recorder = runtimes.get('1:primary').runtime;
   await saveDiscordBot({ id: 1 }, { slot: 'primary', remove: true });
   await reconcile();

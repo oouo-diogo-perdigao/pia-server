@@ -20,7 +20,7 @@ import { hash, validateRules } from './state.js';
 import { authenticateDevice, complete, devices, enqueue, jobStatus, pair, poll, revoke } from './devices.js';
 import { acknowledge, configure, monitor, pendingNotices, preferences } from './secretary.js';
 import { receiveMedia } from './media.js';
-import { accessToken, botCredential, hasGoogleDriveAccess, isConnectorCallback, migrateConnectorRows, oauthFinish, oauthStart, publicConnectors, registry, removeConnector, runtime, saveConnector, splitProfile, storageCredential, testConnector } from './connectors.js';
+import { accessToken, botCredential, hasGoogleDriveAccess, isConnectorCallback, isSecondaryGoogle, migrateConnectorRows, oauthFinish, oauthStart, publicConnectors, registry, removeConnector, runtime, saveConnector, splitProfile, storageCredential, testConnector } from './connectors.js';
 import { renderOAuthCallback } from './oauth_callback.js';
 import { authorizationPage } from './auth_page.js';
 import { legalFiles } from './legal.js';
@@ -97,7 +97,8 @@ async function status(account, req) {
       folderId: meta.folderId || null, driveAccount: meta.driveAccount || null,
       startedAt: meta.startedAt, endedAt: meta.endedAt, note: meta.note, error: meta.lastError,
       processingMode: meta.processingMode || 'local', processing: meta.processing || null, publication: meta.publication || null,
-    })).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 50),
+    })).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      .filter((item, index) => index < 50 || item.publication?.status !== 'published'),
   };
 }
 
@@ -488,15 +489,21 @@ async function reconcile() {
   const { rows } = await pool.query('SELECT * FROM pia_server.accounts');
   const accounts = new Map(rows.map((account) => [account.id, account]));
   const connectorStates = new Map();
-  for (const account of rows) connectorStates.set(account.id, await registry(account));
+  async function googleState(account, identity) {
+    if (!isSecondaryGoogle(identity)) return;
+    if (!connectorStates.has(account.id)) connectorStates.set(account.id, await registry(account));
+    return connectorStates.get(account.id);
+  }
   const destinations = new Map();
   for (const link of links) {
     if (!accounts.has(link.account_id)) continue;
     const key = runtimeKey(link.bot_account_id, link.bot_slot);
     if (!botByKey.has(key)) continue;
     if (!destinations.has(key)) destinations.set(key, new Map());
-    const destination = botRecordingDestination(accounts.get(link.account_id),
-      link.bot_account_id === link.account_id ? botByKey.get(key) : null, connectorStates.get(link.account_id));
+    const owner = accounts.get(link.account_id);
+    const bot = link.bot_account_id === link.account_id ? botByKey.get(key) : null;
+    const state = await googleState(owner, (bot || owner).recording_drive_account);
+    const destination = botRecordingDestination(owner, bot, state);
     destinations.get(key).set(link.guild_id, { ...destination, default_channel_id: link.default_channel_id,
       rules: link.rules ?? [] });
   }
@@ -543,7 +550,10 @@ async function reconcile() {
       panelRuntime(meta)?.panels.finish(meta, () => saveRecordingEdits(dir, meta));
     }
     if (uploads.has(account.id)) continue;
-    const canUpload = (meta) => Boolean(meta.folderId) && hasGoogleDriveAccess(account, meta.driveAccount, connectorStates.get(account.id));
+    const secondary = items.find(({ meta }) => meta.folderId && isSecondaryGoogle(meta.driveAccount) &&
+      (needsSidecar(meta, now) || (meta.state === 'queued' && !isServerRecording(account, meta))));
+    const state = secondary && await googleState(account, secondary.meta.driveAccount);
+    const canUpload = (meta) => Boolean(meta.folderId) && hasGoogleDriveAccess(account, meta.driveAccount, state);
     const sidecar = items.find(({ meta }) => canUpload(meta) && needsSidecar(meta, now));
     const next = sidecar ? null : items.find(({ meta }) =>
       canUpload(meta) && !isServerRecording(account, meta) && meta.state === 'queued' && (meta.retryAt || 0) <= now);
