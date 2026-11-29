@@ -29,7 +29,9 @@ test('/bless fetches the uncached guild and creates a private request for the se
   t.mock.method(pool, 'connect', async () => ({
     async query(sql, args) {
       queries.push({ sql, args });
-      return { rows: [{ discord_id: botId }], rowCount: 0 };
+      return sql.includes('SELECT b.discord_id')
+        ? { rows: [{ discord_id: botId }], rowCount: 1 }
+        : { rows: [], rowCount: 0 };
     },
     release() {},
   }));
@@ -42,7 +44,7 @@ test('/bless fetches the uncached guild and creates a private request for the se
     client: { guilds: { fetch: async () => ({ name: 'Campanha' }) } },
   });
   const request = queries.find(({ sql }) => sql.includes('INSERT INTO pia_server.discord_link_requests'));
-  assert.deepEqual(request.args.slice(1), [guildId, userId, '1', 'Campanha', 'dark']);
+  assert.deepEqual(request.args.slice(1), [guildId, userId, '1', 'Campanha', 'dark', botId, null, null]);
   assert.match(replies[0].components[0].components[0].url, /\/discord\/bless\/[\w-]{43}$/);
 });
 

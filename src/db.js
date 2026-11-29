@@ -98,6 +98,10 @@ export async function migrate() {
     );
     ALTER TABLE pia_server.discord_link_requests ADD COLUMN IF NOT EXISTS guild_name text;
     ALTER TABLE pia_server.discord_link_requests ADD COLUMN IF NOT EXISTS bot_slot text NOT NULL DEFAULT 'primary';
+    -- Only a fresh /bless can attest a bot identity and select a held link.
+    -- Leave existing requests unproven; never infer their ID from a reused slot.
+    ALTER TABLE pia_server.discord_link_requests ADD COLUMN IF NOT EXISTS bot_discord_id text;
+    ALTER TABLE pia_server.discord_link_requests ADD COLUMN IF NOT EXISTS review_bot_slot text;
     -- The old runtime used the same key for the account credential and a table bot
     -- occupying primary. A link stored only under that key cannot identify either bot.
     DO $primary_slots$
