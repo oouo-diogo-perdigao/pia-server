@@ -84,8 +84,16 @@ test('migração real: cópia, colisões preservadas, regras por guild, reexecu�
   assert.equal(account.discord_bot_name, null);
   assert.equal(account.folder_id, 'device-folder');
   const { rows: [collision] } = await db.query('SELECT * FROM pia_server.accounts WHERE id=2');
-  assert.equal(unseal(collision.discord_token), 'fixture-origin');
-  const target = bots.find((b) => b.account_id === 2);
+  assert.equal(collision.discord_token, null);
+  assert.equal(collision.discord_bot_id, null);
+  const visible = await discordBots({ id: 2 }, () => null);
+  assert.equal(visible.length, 2);
+  const legacy = visible.find((bot) => bot.inviteUrl.includes('client_id=' + anotherBotId));
+  assert.equal(legacy.slot, 'primary');
+  assert.equal(legacy.folderId, 'must-not-backfill');
+  const target = bots.find((b) => b.account_id === 2 && b.discord_id !== anotherBotId);
+  assert.match(target.slot, /^[a-f0-9-]{36}$/);
+  assert.equal(unseal(bots.find((b) => b.account_id === 2 && b.slot === 'primary').token), 'fixture-origin');
   assert.equal(unseal(target.token), 'fixture-target');
   assert.equal(target.recording_folder_id, null);
   const { rows: links } = await db.query('SELECT rules FROM pia_server.discord_guild_links ORDER BY guild_id,bot_slot');
@@ -95,7 +103,7 @@ test('migração real: cópia, colisões preservadas, regras por guild, reexecu�
   await migrate();
   assert.deepEqual((await db.query(`SELECT * FROM pia_server.discord_bots WHERE slot<>'30000000-0000-4000-8000-000000000000' ORDER BY account_id,slot`)).rows, bots);
   assert.equal((await db.query(`SELECT recording_folder_id FROM pia_server.discord_bots WHERE name='Novo'`)).rows[0].recording_folder_id, null);
-  assert.equal(unseal((await db.query('SELECT discord_token FROM pia_server.accounts WHERE id=2')).rows[0].discord_token), 'fixture-origin');
+  assert.equal((await db.query('SELECT discord_token FROM pia_server.accounts WHERE id=2')).rows[0].discord_token, null);
 });
 
 test('todos os slots: renomear, atualizar token, evitar troca de identidade/duplicidade, remover vínculos e isolar conta', async (t) => {

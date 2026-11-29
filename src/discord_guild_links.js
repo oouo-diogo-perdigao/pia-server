@@ -18,7 +18,7 @@ export async function requestGuildLink(botAccount, guild, user, guildName, notif
     if (!botId || owner?.discord_id !== botId) throw new Error('A conexão deste bot mudou. Atualize o cadastro e tente novamente.');
     const existing = await db.query('SELECT 1 FROM pia_server.discord_guild_links WHERE guild_id=$1 AND bot_account_id=$2 AND bot_slot=$3', [guild, botAccount, slot]);
     if (existing.rowCount) throw new Error('Este servidor já está vinculado. Use /unbless para trocar a conta.');
-    await db.query('DELETE FROM pia_server.discord_link_requests WHERE expires <= now()');
+    await db.query("DELETE FROM pia_server.discord_link_requests WHERE expires <= now() AND bot_slot NOT LIKE 'review-primary:%'");
     await db.query(`INSERT INTO pia_server.discord_link_requests
       (digest,guild_id,discord_user,bot_account_id,guild_name,bot_slot,expires)
       VALUES ($1,$2,$3,$4,$5,$6,now() + interval '10 minutes')`, [digest, guild, user, botAccount, guildName, slot]);
@@ -31,7 +31,7 @@ export async function requestGuildLink(botAccount, guild, user, guildName, notif
 export async function guildLinkRequest(token) {
   if (!validToken(token)) throw new Error('Link inválido ou expirado. Execute /bless novamente.');
   const { rows: [request] } = await pool.query(`SELECT guild_id,guild_name FROM pia_server.discord_link_requests
-    WHERE digest=$1 AND guild_name IS NOT NULL AND expires > now()`, [hash(token)]);
+    WHERE digest=$1 AND guild_name IS NOT NULL AND expires > now() AND bot_slot NOT LIKE 'review-primary:%'`, [hash(token)]);
   if (!request) throw new Error('Link inválido ou expirado. Execute /bless novamente.');
   return request;
 }
@@ -56,7 +56,7 @@ export async function confirmGuildLink(token, accountId) {
   const { rowCount } = await changeGuildLink(guild_id, (db) => db.query(`
     WITH claim AS (
       DELETE FROM pia_server.discord_link_requests
-      WHERE digest=$1 AND guild_id=$2 AND expires > now()
+      WHERE digest=$1 AND guild_id=$2 AND expires > now() AND bot_slot NOT LIKE 'review-primary:%'
       RETURNING guild_id,bot_account_id,discord_user,bot_slot,guild_name
     )
     INSERT INTO pia_server.discord_guild_links(guild_id,bot_account_id,account_id,linked_by,bot_slot,guild_name)
