@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { after, before, beforeEach, describe, mock, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 
 process.env.PIA_ENCRYPTION_KEY ||= '22'.repeat(32);
 process.env.PIA_ADMIN_EMAIL ||= 'admin@example.invalid';
@@ -23,13 +26,30 @@ for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
   console[level] = (...args) => { logged.push(args.map(String).join(' ')); if (process.env.SUNO_TEST_VERBOSE) previous(...args); };
 }
 
-const hugeChunks = Array.from({ length: 8 }, (_, i) => Buffer.alloc(64 * 1024, i + 1));
+const MiB = 1024 * 1024;
+const streamBytes = 20 * MiB;
+const certificate = new URL('./fixtures/suno-loopback-cert.pem', import.meta.url);
+const streamChunks = Array.from({ length: 8 }, (_, i) => {
+  const block = Buffer.alloc(64 * 1024);
+  for (let offset = 0; offset < block.length; offset++) block[offset] = (offset * 31 + (offset >>> 8) + i * 29) & 255;
+  return block;
+});
+
+function streamDigest(bytes) {
+  const hash = createHash('sha256');
+  for (let left = bytes, i = 0; left > 0; i++) {
+    const block = streamChunks[i % streamChunks.length];
+    hash.update(block.subarray(0, left));
+    left -= block.length;
+  }
+  return hash.digest('hex');
+}
 
 // Servidor de áudio próprio (Range, chunked sem Content-Length, redirects, 410, stream lento).
-function startAudioServer() {
+function startAudioServer(tlsOptions) {
   const state = { closed: 0, requests: [], sent: 0 };
   const body = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 251));
-  const server = createServer((req, res) => {
+  const serve = (req, res) => {
     state.requests.push({ url: req.url, range: req.headers.range });
     req.on('close', () => { if (!res.writableFinished) state.closed += 1; });
     const url = new URL(req.url, 'http://x');
@@ -60,14 +80,14 @@ function startAudioServer() {
     }
     if (path === '/stream' || path === '/huge') {
       // /stream: 20 MiB com Content-Length; /huge: 110 MiB em chunks de 64 KiB, sem Content-Length.
-      const total = path === '/stream' ? 20 * 1024 * 1024 : 110 * 1024 * 1024;
+      const total = path === '/stream' ? streamBytes : 110 * MiB;
       res.writeHead(200, { 'Content-Type': 'audio/mpeg', ...(path === '/stream' ? { 'Content-Length': total } : {}) });
-      const chunk = Buffer.alloc(64 * 1024, 3);
       let sent = 0;
+      let index = 0;
       state.sent = 0;
       const pump = () => {
         while (sent < total && !res.destroyed) {
-          const block = path === '/huge' ? hugeChunks[(sent / chunk.length) % hugeChunks.length] : chunk;
+          const block = streamChunks[index++ % streamChunks.length];
           sent += block.length;
           state.sent = sent;
           if (!res.write(block)) return res.once('drain', pump);
@@ -84,17 +104,18 @@ function startAudioServer() {
     }
     if (path === '/octet.bin') { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': 3 }); return res.end('abc'); }
     res.writeHead(404); res.end();
-  });
+  };
+  const server = tlsOptions ? createHttpsServer(tlsOptions, serve) : createServer(serve);
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
-    base: 'http://127.0.0.1:' + server.address().port, port: server.address().port, state, body,
+    base: (tlsOptions ? 'https' : 'http') + '://127.0.0.1:' + server.address().port, port: server.address().port, state, body,
     close: () => new Promise((done) => { server.closeAllConnections(); server.close(done); }),
   })));
 }
 
-async function startIsolatedProxy(t, fixture) {
+async function startIsolatedProxy(t, fixture, env = process.env) {
   // Somente o proxy roda no filho; origem e cliente ficam no processo do teste.
   const child = fork(new URL('./fixtures/suno_audio_proxy.js', import.meta.url), ['--proxy-fixture'], {
-    execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env,
   });
   const ready = Promise.withResolvers();
   const measured = Promise.withResolvers();
@@ -394,6 +415,47 @@ for (const mode of modes) {
       assert.deepEqual(listing(), beforeFiles, 'tmpdir e cwd sem arquivo novo');
     });
 
+    test('HTTPS with a paused and slow client backpressures the origin and preserves every byte', { timeout: 15000 }, async (t) => {
+      // O certificado e a chave são públicos e exclusivos do ensaio em loopback.
+      const httpsUpstream = await startAudioServer({
+        cert: fs.readFileSync(certificate),
+        key: fs.readFileSync(new URL('./fixtures/suno-loopback-test-key.pem', import.meta.url)),
+      });
+      t.after(httpsUpstream.close);
+      const id = await generation('a', [httpsUpstream.base + '/stream']);
+      const track = await (mode.pg ? audio.pgTrackStore : memory).findTrack(pia.a.id, id, 1);
+      const proxy = await startIsolatedProxy(t, { device: pia.a.device, token: pia.a.token, generationId: id, track }, {
+        ...process.env, NODE_EXTRA_CA_CERTS: fileURLToPath(certificate), NODE_TLS_REJECT_UNAUTHORIZED: '1',
+      });
+      const response = await fetch(proxy.base + path(id, 1), {
+        headers: { Authorization: 'Bearer ' + pia.a.token },
+        signal: AbortSignal.timeout(10000),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-length'), String(streamBytes));
+      let stalled = false;
+      for (let i = 0; i < 8 && !stalled; i++) {
+        const sent = httpsUpstream.state.sent;
+        await delay(75);
+        stalled = sent === httpsUpstream.state.sent;
+      }
+      assert.ok(stalled && httpsUpstream.state.sent > 0 && httpsUpstream.state.sent < streamBytes,
+        'a origem parou antes de enviar tudo enquanto o cliente estava sem ler');
+      const received = createHash('sha256');
+      let bytes = 0;
+      let nextPause = MiB;
+      for await (const chunk of response.body) {
+        received.update(chunk);
+        bytes += chunk.length;
+        if (bytes >= nextPause) {
+          nextPause += MiB;
+          await delay(5);
+        }
+      }
+      assert.equal(bytes, streamBytes);
+      assert.equal(received.digest('hex'), streamDigest(streamBytes));
+    });
+
     test('more than 100 MiB without Content-Length: counted chunk by chunk, upstream aborted, memory does not grow with the size', { timeout: 30000 }, async (t) => {
       const id = await generation('a', [upstream.base + '/huge']);
       const track = await (mode.pg ? audio.pgTrackStore : memory).findTrack(pia.a.id, id, 1);
@@ -408,13 +470,7 @@ for (const mode of modes) {
       for (let i = 0; i < 100 && upstream.state.closed === closed; i++) await new Promise((resolve) => setTimeout(resolve, 10));
       assert.equal(upstream.state.closed, closed + 1, 'upstream abortado');
       assert.ok(upstream.state.sent < 110 * 1024 * 1024, 'o Suno não chegou a mandar tudo');
-      const expected = createHash('sha256');
-      for (let left = result.bytes, i = 0; left > 0; i++) {
-        const block = hugeChunks[i % hugeChunks.length];
-        expected.update(block.subarray(0, left));
-        left -= block.length;
-      }
-      assert.equal(received.digest('hex'), expected.digest('hex'), 'o buffer reutilizado não corrompe a faixa');
+      assert.equal(received.digest('hex'), streamDigest(result.bytes), 'o buffer reutilizado não corrompe a faixa');
       const peakGrowth = (await proxy.peakRSS) - proxy.baselineRSS;
       if (process.env.SUNO_TEST_VERBOSE) console.info('Pico de RSS do proxy: +' + (peakGrowth / 1048576).toFixed(1) + ' MiB');
       assert.ok(peakGrowth < 48 * 1024 * 1024,

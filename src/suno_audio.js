@@ -118,8 +118,7 @@ function checkUrl(raw) {
 function requestOnce({ url, loopbackOnly }, headers, signal) {
   return new Promise((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http;
-    // Reusa a memória de leitura do socket. Cópias de corpo só são necessárias
-    // quando o parser ainda referencia essa área e a resposta a retém após o callback.
+    // Os bytes de onread só são válidos até o socket voltar a ler.
     const receiveBuffer = Buffer.allocUnsafe(64 * 1024);
     const onread = {
       buffer: receiveBuffer,
@@ -128,18 +127,22 @@ function requestOnce({ url, loopbackOnly }, headers, signal) {
         return !this.destroyed && !this.isPaused();
       },
     };
-    class AudioIncomingMessage extends http.IncomingMessage {
-      push(chunk, encoding) {
-        const body = chunk?.buffer === receiveBuffer.buffer ? Buffer.from(chunk) : chunk;
-        return super.push(body, encoding);
-      }
-    }
     const req = client.request(url, {
       method: 'GET', headers, lookup: safeLookup(loopbackOnly), signal, agent: false,
-      onread, IncomingMessage: AudioIncomingMessage,
+      onread,
     });
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('headers timeout'), { code: 'PIA_TIMEOUT' })), sunoAudio.headersTimeoutMs);
-    req.once('response', (res) => { clearTimeout(timer); resolve({ req, res }); });
+    req.once('response', (res) => {
+      clearTimeout(timer);
+      // O parser chama push depois de emitir response. Dê posse dos bytes à
+      // fila da resposta antes do próximo onread, caso o parser repasse uma view.
+      const push = res.push;
+      res.push = function (chunk, encoding) {
+        const body = chunk?.buffer === receiveBuffer.buffer ? Buffer.from(chunk) : chunk;
+        return push.call(this, body, encoding);
+      };
+      resolve({ req, res });
+    });
     req.once('error', (error) => { clearTimeout(timer); reject(error); });
     req.end();
   });
