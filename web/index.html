@@ -19,6 +19,11 @@
     <p class="pia-legal-footer pia-legal-footer--server">Ao continuar, você concorda com os <a href="/termos">Termos de Serviço</a> e declara ter lido a <a href="/privacidade">Política de Privacidade</a>.</p>
   </section>
 </main>
+<section id="recordings-startup" class="content" aria-labelledby="recordings-startup-title" hidden>
+  <h2 id="recordings-startup-title">Últimas sessões processadas</h2>
+  <p id="recordings-startup-status" role="status"></p>
+  <button id="recordings-startup-retry" type="button" hidden>Tentar novamente</button>
+</section>
 <main id="panel" hidden>
   <aside>
     <nav aria-label="Navegação">
@@ -80,39 +85,14 @@
       <p id="processing-feedback" role="status" aria-live="polite"></p>
     </div>
   </section>
-  <section data-page="recordings">
-    <h2>Bot Discord e Google Drive</h2>
-    <p id="recording-destination">Nenhuma pasta selecionada.</p>
-    <button id="drive">Escolher pasta de gravações</button>
-    <dialog id="drive-picker" aria-labelledby="drive-picker-title">
-      <h3 id="drive-picker-title">Pasta de gravações no Google Drive</h3>
-      <p>Para encontrar mais pastas, autorize uma conta em <a href="#connectors/google" id="drive-google-settings">Conectores / Google</a>.</p>
-      <label>Conta Google <select id="drive-account"></select></label>
-      <div id="drive-path" class="drive-path" aria-label="Caminho da pasta"></div>
-      <ul id="drive-folders" class="drive-folders"></ul>
-      <button id="drive-more" hidden>Carregar mais</button>
-      <p id="drive-picker-feedback" role="status"></p>
-      <label>Nome da nova pasta <input id="drive-new-folder" maxlength="120"></label>
-      <div class="drive-picker-actions">
-        <button id="drive-create">Criar e usar nova pasta</button>
-        <button id="drive-select">Usar esta pasta</button>
-        <button id="drive-close">Fechar</button>
-      </div>
-    </dialog>
-    <p id="connections"></p><a id="folder" hidden target="_blank" rel="noopener">Abrir pasta de gravações</a>
-  </section>
-  <section data-page="recordings">
-    <h2>Regras de gravação</h2>
-    <p>Sem regras, o bot não grava. Use os IDs copiados com o modo desenvolvedor do Discord. O canal de aviso precisa ser visível aos participantes. Uma lista vazia de participantes permite iniciar quando qualquer pessoa completar o mínimo.</p>
-    <label>Regras da PIA principal em JSON <textarea id="rules" rows="12" spellcheck="false"></textarea></label>
-    <button id="example">Inserir exemplo</button>
-    <button id="save-rules" disabled>Salvar regras</button>
-    <div id="discord-bot-rules"></div>
-  </section>
-  <section data-page="recordings">
-    <h2>Gravações e uploads</h2>
-    <button id="refresh">Atualizar</button>
-    <ul id="recordings"></ul>
+  <section id="processed-sessions" data-page="recordings" aria-labelledby="processed-sessions-title">
+    <div class="processed-sessions-header">
+      <h2 id="processed-sessions-title">Últimas sessões processadas</h2>
+      <button id="refresh" type="button">Atualizar</button>
+    </div>
+    <p id="processed-sessions-status" role="status"></p>
+    <p id="processed-sessions-empty" role="status" hidden>Nenhuma sessão processada até o momento.</p>
+    <ul id="processed-sessions-list" class="processed-sessions-list" role="list"></ul>
   </section>
   <section data-page="mcp">
     <h2>MCP</h2>
@@ -233,6 +213,21 @@
       <label>Nome <input id="discord-new-name" maxlength="80"></label>
       <label>Token <input id="discord-new-token" type="password" autocomplete="new-password"></label>
       <button id="add-discord-bot" type="button">Adicionar bot</button>
+      <dialog id="drive-picker" aria-labelledby="drive-picker-title">
+        <h3 id="drive-picker-title">Pasta de gravações no Google Drive</h3>
+        <p>Para encontrar mais pastas, autorize uma conta em <a href="#connectors/google" id="drive-google-settings">Conectores / Google</a>.</p>
+        <label>Conta Google <select id="drive-account"></select></label>
+        <div id="drive-path" class="drive-path" aria-label="Caminho da pasta"></div>
+        <ul id="drive-folders" class="drive-folders"></ul>
+        <button id="drive-more" hidden>Carregar mais</button>
+        <p id="drive-picker-feedback" role="status"></p>
+        <label>Nome da nova pasta <input id="drive-new-folder" maxlength="120"></label>
+        <div class="drive-picker-actions">
+          <button id="drive-create">Criar e usar nova pasta</button>
+          <button id="drive-select">Usar esta pasta</button>
+          <button id="drive-close">Fechar</button>
+        </div>
+      </dialog>
     </div>
     <div class="connector-panel" data-connector-panel="taverns" hidden><h3>Taverns <span id="taverns-state"></span></h3>
       <div class="secret-field">

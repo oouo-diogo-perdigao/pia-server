@@ -1,7 +1,5 @@
 const element = (id) => document.getElementById(id);
 const say = (text) => { element('feedback').textContent = text; };
-let savedRules = null;
-let savingRules = false;
 let selectedDriveAccount = '';
 let currentState = null;
 let savedPro = null;
@@ -14,8 +12,6 @@ let adminAccountsLoaded = false;
 let loadingAdminAccounts = false;
 const adminBusyIds = new Set();
 
-const rulesDirty = () => savedRules !== null && element('rules').value !== savedRules;
-function updateRulesButton() { element('save-rules').disabled = savingRules || !rulesDirty(); }
 const isProcessingDirty = () => savedPro === true && draftServerProcessing !== null && draftServerProcessing !== savedServerProcessing;
 const isValidEmail = (value) => typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 254;
 
@@ -61,8 +57,8 @@ let destinationLabel;
 async function showRecordingPath() {
   const id = currentRecordingFolder;
   const request = ++destinationRequest;
-  if (!id) return;
   const label = element('recording-destination');
+  if (!id || !label) return;
   try {
     const result = await api('recording-folder');
     if (request === destinationRequest && result.id === id && result.path.length)
@@ -98,13 +94,15 @@ function applyStatusToProcessing(state) {
 function computeMissingPrerequisites(state) {
   if (Array.isArray(state?.missingPrerequisites)) {
     return state.missingPrerequisites.map((item) => {
-      if (typeof item === 'string') {
-        const lower = item.toLowerCase();
-        if (lower.includes('bucket') || lower.includes('storage')) return { label: item, href: '#connectors/storage', linkText: 'Conectores / Object Storage' };
-        if (lower.includes('campanha') || lower.includes('regra')) return { label: item, href: '#recordings', linkText: 'Regras de gravação' };
-        return { label: item };
+      const entry = typeof item === 'string' ? { label: item } : item;
+      const lower = entry.label?.toLowerCase() || '';
+      if (lower.includes('campanha') || lower.includes('regra')) {
+        return { ...entry, href: '#connectors/discord', linkText: 'Conectores / Discord' };
       }
-      return item;
+      if (typeof item === 'string' && (lower.includes('bucket') || lower.includes('storage'))) {
+        return { ...entry, href: '#connectors/storage', linkText: 'Conectores / Object Storage' };
+      }
+      return entry;
     });
   }
   const missing = [];
@@ -118,7 +116,7 @@ function computeMissingPrerequisites(state) {
     ? Boolean(state.hasCampaign)
     : (Array.isArray(state?.rules) ? state.rules.length > 0 : true);
   if (!hasCampaign) {
-    missing.push({ label: 'campanha/regras de gravação', href: '#recordings', linkText: 'Regras de gravação' });
+    missing.push({ label: 'campanha/regras de gravação', href: '#connectors/discord', linkText: 'Conectores / Discord' });
   }
   return missing;
 }
@@ -370,12 +368,89 @@ async function toggleAccountPro(account, button) {
   }
 }
 
-async function refresh() {
+const publicationDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+const publicationLinks = [
+  ['MP3'],
+  ['Transcrição', 'Transcrição TXT'],
+  ['Resumo'],
+  ['RSS'],
+  ['Transcrições gerais'],
+];
+
+function renderProcessedSessions(state) {
+  const recordings = Array.isArray(state.recordings) ? state.recordings : [];
+  const published = Array.isArray(state.processedSessions)
+    ? state.processedSessions.filter((item) => item && (!item.status || item.status === 'published'))
+    : recordings.filter((item) => item?.publication?.status === 'published');
+  const sessions = published.map((item) => {
+    const session = item.publication ?? item;
+    const timestamp = Date.parse(session.publishedAt);
+    return { session, name: item.name, timestamp: Number.isFinite(timestamp) ? timestamp : -Infinity };
+  }).sort((a, b) => b.timestamp - a.timestamp);
+
+  const cards = sessions.map(({ session, name, timestamp }) => {
+    const card = document.createElement('li');
+    card.className = 'processed-session';
+    const title = document.createElement('h3');
+    title.textContent = session.title || session.winnerTitle || name || 'Sessão sem título';
+    card.append(title);
+
+    const meta = document.createElement('div');
+    meta.className = 'processed-session-meta';
+    if (session.campaign) {
+      const campaign = document.createElement('span');
+      campaign.className = 'processed-session-campaign';
+      campaign.textContent = session.campaign;
+      meta.append(campaign);
+    }
+    if (session.season != null && session.episode != null) {
+      const code = document.createElement('span');
+      code.textContent = 'S' + String(session.season).padStart(2, '0') + 'E' + String(session.episode).padStart(2, '0');
+      meta.append(code);
+    }
+    if (Number.isFinite(timestamp)) {
+      const date = document.createElement('time');
+      date.dateTime = new Date(timestamp).toISOString();
+      date.textContent = publicationDate.format(timestamp);
+      meta.append(date);
+    }
+    if (meta.children.length) card.append(meta);
+
+    const destination = document.createElement('p');
+    destination.className = 'processed-session-destination';
+    destination.textContent = session.destination ? 'Destino: ' + session.destination : 'Destino não informado';
+    card.append(destination);
+
+    const links = document.createElement('ul');
+    links.className = 'processed-session-links';
+    links.setAttribute('role', 'list');
+    for (const [label, key = label] of publicationLinks) {
+      const row = document.createElement('li');
+      const url = session.links?.[key] ?? session.links?.[label];
+      if (typeof url === 'string' && /^https?:\/\//i.test(url) && URL.canParse(url)) {
+        const link = document.createElement('a');
+        link.textContent = label;
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.setAttribute('aria-label', label + ' (abre em nova aba)');
+        row.append(link);
+      } else {
+        row.textContent = label + ' · Não disponível';
+      }
+      links.append(row);
+    }
+    card.append(links);
+    return card;
+  });
+  element('processed-sessions-list').replaceChildren(...cards);
+  element('processed-sessions-empty').hidden = cards.length > 0;
+}
+
+async function refreshStatus() {
   const state = await api('status');
   currentState = state;
   const adminAccess = resolveAdminAccess(state);
-  element('panel').hidden = false;
-  element('login').hidden = true;
   element('admin-link').hidden = !adminAccess.effectiveAdmin;
   if (!adminAccess.effectiveAdmin) clearAdminData();
   renderAdminView();
@@ -395,40 +470,37 @@ async function refresh() {
     picture.hidden = true;
     element('account-initial').hidden = false;
   }
-  element('connections').textContent = 'Discord: ' + (state.discordConnected ? 'conectado' :
+  const connections = element('connections');
+  if (connections) connections.textContent = 'Discord: ' + (state.discordConnected ? 'conectado' :
     state.discordError || (state.discordConfigured ? 'conectando' : 'aguardando token')) +
     ' · Google Drive: ' + (state.driveConnected ? 'autorizado' : 'aguardando autorização');
   renderDiscordBots(state.discordBots ?? []);
-  element('folder').hidden = !state.folderId;
-  if (state.folderId) element('folder').href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(state.folderId);
+  const folder = element('folder');
+  if (folder) {
+    folder.hidden = !state.folderId;
+    if (state.folderId) folder.href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(state.folderId);
+  }
   selectedDriveAccount = state.recordingDriveAccount || 'server-google-primary';
   currentRecordingFolder = state.folderId;
   destinationRequest++;
   destinationLabel = state.folderId ?
     (state.folderName || 'Pasta de gravações já configurada') : 'Nenhuma pasta selecionada.';
-  element('recording-destination').textContent = destinationLabel;
-  if (!location.hash || location.hash === '#recordings') void showRecordingPath();
-  if (!rulesDirty() && !savingRules) {
-    savedRules = JSON.stringify(state.rules, null, 2);
-    element('rules').value = savedRules;
+  const recordingDestination = element('recording-destination');
+  if (recordingDestination) {
+    recordingDestination.textContent = destinationLabel;
+    if (currentPage() === 'recordings') void showRecordingPath();
   }
-  updateRulesButton();
-  element('recordings').replaceChildren(...state.recordings.map((item) => {
-    const li = document.createElement('li');
-    li.textContent = item.name + ' · ' + item.state + (item.error ? ' · ' + item.error : '') +
-      (item.note ? ' · ' + item.note : '');
-    if (item.state === 'recording') {
-      const stop = document.createElement('button');
-      stop.textContent = 'Encerrar gravação';
-      stop.onclick = async () => {
-        stop.disabled = true;
-        try { await api('recordings/stop', { channelId: item.channelId }); await refresh(); }
-        catch (error) { say(error.message); stop.disabled = false; }
-      };
-      li.append(' ', stop);
-    }
-    return li;
-  }));
+  renderProcessedSessions(state);
+  element('panel').hidden = false;
+  element('login').hidden = true;
+}
+
+async function refresh() {
+  await refreshStatus();
+  await refreshDevices();
+}
+
+async function refreshDevices() {
   const list = await api('devices');
   element('devices').replaceChildren(...list.map((device) => {
     const li = document.createElement('li');
@@ -445,13 +517,6 @@ async function refresh() {
   }));
 }
 
-element('rules').oninput = updateRulesButton;
-on('example', () => {
-  element('rules').value = JSON.stringify([{
-    guildId: '', channelId: '', noticeChannelId: '', minPeople: 2, triggerUsers: [], emptySeconds: 30,
-  }], null, 2);
-  updateRulesButton();
-});
 on('save-discord', async () => {
   const token = botSecrets.discord.edited();
   if (!token) throw new Error('Informe um novo token do Discord.');
@@ -564,7 +629,7 @@ function renderDiscordBots(bots) {
     return card;
   });
   element('discord-bots').replaceChildren(...cards);
-  element('discord-bot-rules').replaceChildren(...ruleEditors);
+  element('discord-bot-rules')?.replaceChildren(...ruleEditors);
 }
 
 on('refresh-discord-bots', refresh);
@@ -620,7 +685,8 @@ async function showDriveFolders(path, cursor) {
   }
 }
 
-on('drive', async () => {
+if (element('drive')) on('drive', openDrivePicker);
+async function openDrivePicker() {
   const state = await api('connectors');
   const accounts = [...(state.primaryGoogle ? [state.primaryGoogle] : []), ...state.google];
   if (!accounts.length) throw new Error('Autorize uma conta em Conectores / Google.');
@@ -631,7 +697,7 @@ on('drive', async () => {
   element('drive-new-folder').value = '';
   drivePicker.showModal();
   await showDriveFolders([rootFolder]);
-});
+}
 element('drive-account').onchange = () => showDriveFolders([rootFolder]);
 element('drive-close').onclick = () => drivePicker.close();
 element('drive-google-settings').onclick = () => drivePicker.close();
@@ -663,24 +729,27 @@ element('drive-create').onclick = () => {
   void saveDriveFolder(name);
 };
 
-element('save-rules').onclick = async () => {
-  if (savingRules || !rulesDirty()) return;
-  savingRules = true;
-  const draft = element('rules').value;
-  updateRulesButton();
-  try {
-    const result = await api('rules', { rules: JSON.parse(draft) });
-    savedRules = JSON.stringify(result.rules, null, 2);
-    if (element('rules').value === draft) element('rules').value = savedRules;
-    say('Regras salvas.');
-  } catch (error) { say(error.message); }
-  finally { savingRules = false; updateRulesButton(); }
-};
 on('prepare-device-drive', async () => {
   await api('drive/folder', {});
   say('Pasta para arquivos dos computadores preparada.');
 });
-on('refresh', refresh);
+element('refresh').onclick = async () => {
+  const button = element('refresh');
+  if (button.getAttribute('aria-disabled') === 'true') return;
+  button.setAttribute('aria-disabled', 'true');
+  const status = element('processed-sessions-status');
+  button.textContent = 'Atualizar';
+  status.textContent = 'Carregando sessões processadas…';
+  try {
+    await refreshStatus();
+    status.textContent = '';
+  } catch {
+    status.textContent = 'Não foi possível atualizar. Exibindo os últimos dados carregados.';
+    button.textContent = 'Tentar novamente';
+  } finally {
+    button.removeAttribute('aria-disabled');
+  }
+};
 element('mcp-expiration').onchange = (event) => {
   element('mcp-custom-expiration').hidden = event.target.value !== 'custom';
 };
@@ -840,19 +909,48 @@ element('processing-mode-server').onchange = () => {
 };
 element('save-processing-mode').onclick = () => { void saveProcessingMode(); };
 
-function initUi() {
-  refresh().then(navigate).catch(async () => {
-    element('login').hidden = false;
-    const health = await fetch('/health').then((r) => r.json()).catch(() => null);
-    if (!health?.googleLogin) say('O login Google aguarda a configuração do servidor.');
-  });
+async function initUi() {
+  const startup = element('recordings-startup');
+  const retry = element('recordings-startup-retry');
+  const status = element('recordings-startup-status');
+  const showRecordingsStartup = currentPage() === 'recordings';
+  if (showRecordingsStartup) {
+    startup.hidden = false;
+    status.textContent = 'Carregando sessões processadas…';
+  }
   api('secretary').then((settings) => {
     element('gmail-watch').checked = settings.mail;
     element('calendar-watch').checked = settings.calendar;
     element('calendar-lead').value = settings.lead_minutes;
     element('secretary-error').textContent = settings.last_error || '';
   }).catch(() => {});
+  try {
+    await refreshStatus();
+  } catch (error) {
+    if (showRecordingsStartup && error.status !== 401) {
+      status.textContent = 'Não foi possível carregar as sessões processadas.';
+      retry.hidden = false;
+      return;
+    }
+    startup.hidden = true;
+    element('login').hidden = false;
+    const health = await fetch('/health').then((r) => r.json()).catch(() => null);
+    if (!health?.googleLogin) say('O login Google aguarda a configuração do servidor.');
+    return;
+  }
+  const retryFocused = document.activeElement === retry;
+  startup.hidden = true;
+  navigate();
+  if (retryFocused && currentPage() === 'recordings') element('refresh').focus();
+  await refreshDevices().catch((error) => say(error.message));
 }
+element('recordings-startup-retry').onclick = async () => {
+  const retry = element('recordings-startup-retry');
+  if (retry.getAttribute('aria-disabled') === 'true') return;
+  retry.setAttribute('aria-disabled', 'true');
+  try { await initUi(); }
+  finally { retry.removeAttribute('aria-disabled'); }
+};
 if (!globalThis.__PIA_UI_TEST__) initUi();
 on('secretary-save', async () => {
   await api('secretary', { mail: element('gmail-watch').checked,
