@@ -9,6 +9,7 @@ test('each bot reports its own servers, default channel and rules without creden
   const rule = { guildId, channelId: '100000000000000003' };
   t.mock.method(pool, 'query', async (sql) => {
     if (sql.includes('discord_bots')) return { rows: [
+      { slot: 'primary', name: 'PIA', discord_id: '100000000000000002', recording_folder_id: 'folder-primary', recording_drive_account: 'secondary' },
       { slot: 'dark', name: 'PIA Darth', discord_id: '100000000000000004' },
       { slot: extraSlot, name: 'Outro bot', discord_id: '100000000000000005' },
     ] };
@@ -22,6 +23,9 @@ test('each bot reports its own servers, default channel and rules without creden
     slot === 'primary' ? runtime : undefined);
   assert.equal(bots.length, 3);
   assert.equal(bots[0].guilds[0].present, true);
+  assert.equal(bots[0].folderId, 'folder-primary');
+  assert.equal(bots[0].recordingDriveAccount, 'secondary');
+  assert.deepEqual(bots[0].guilds[0].rules, []);
   assert.equal(bots[0].guilds[0].defaultChannelId, '100000000000000006');
   assert.equal(bots[1].guilds[0].present, false);
   assert.equal(bots[1].guilds[0].defaultChannelId, '100000000000000007');
