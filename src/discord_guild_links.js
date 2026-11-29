@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { pool } from './db.js';
 import { hash } from './state.js';
+import { hasGoogleDriveAccess, registry } from './connectors.js';
+import { recordingFolder } from './recording_format.js';
 
 const validToken = (token) => typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token);
 
@@ -10,9 +12,8 @@ export async function requestGuildLink(botAccount, guild, user, guildName, notif
   const token = randomBytes(32).toString('base64url');
   const digest = hash(token);
   await changeGuildLink(guild, async (db) => {
-    const { rows: [owner] } = await db.query(`SELECT CASE WHEN $2='primary' AND a.discord_token IS NOT NULL
-      THEN a.discord_bot_id ELSE b.discord_id END AS discord_id
-      FROM pia_server.accounts a LEFT JOIN pia_server.discord_bots b ON b.account_id=a.id AND b.slot=$2
+    const { rows: [owner] } = await db.query(`SELECT b.discord_id
+      FROM pia_server.accounts a JOIN pia_server.discord_bots b ON b.account_id=a.id AND b.slot=$2
       WHERE a.id=$1 FOR UPDATE OF a`, [botAccount, slot]);
     if (!botId || owner?.discord_id !== botId) throw new Error('A conexão deste bot mudou. Atualize o cadastro e tente novamente.');
     const existing = await db.query('SELECT 1 FROM pia_server.discord_guild_links WHERE guild_id=$1 AND bot_account_id=$2 AND bot_slot=$3', [guild, botAccount, slot]);
@@ -77,9 +78,29 @@ export async function unlinkGuild(botAccount, guild, slot = 'primary') {
 
 export async function guildAccount(botAccount, guild, slot = 'primary') {
   const { rows } = await pool.query(`SELECT a.*,l.access_roles,l.default_channel_id,
-    CASE WHEN l.bot_slot='primary' THEN a.rules ELSE COALESCE(l.rules,'[]'::jsonb) END AS rules FROM pia_server.discord_guild_links l
-    JOIN pia_server.accounts a ON a.id=l.account_id WHERE l.bot_account_id=$1 AND l.guild_id=$2 AND l.bot_slot=$3`, [botAccount, guild, slot]);
-  return rows[0];
+    COALESCE(l.rules,'[]'::jsonb) AS rules,
+    CASE WHEN l.bot_account_id=l.account_id THEN b.recording_folder_id
+      ELSE COALESCE(a.recording_folder_id,a.folder_id) END AS bot_recording_folder_id,
+    CASE WHEN l.bot_account_id=l.account_id THEN b.recording_folder_name
+      ELSE a.recording_folder_name END AS bot_recording_folder_name,
+    CASE WHEN l.bot_account_id=l.account_id THEN b.recording_drive_account
+      ELSE a.recording_drive_account END AS bot_recording_drive_account
+    FROM pia_server.discord_guild_links l
+    JOIN pia_server.accounts a ON a.id=l.account_id
+    JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
+    WHERE l.bot_account_id=$1 AND l.guild_id=$2 AND l.bot_slot=$3`, [botAccount, guild, slot]);
+  const account = rows[0];
+  if (account) account.drive_ready = hasGoogleDriveAccess(account, account.bot_recording_drive_account, await registry(account));
+  return account;
+}
+
+export function botRecordingDestination(account, bot, state) {
+  const folderId = bot ? bot.recording_folder_id : recordingFolder(account);
+  const driveAccount = bot ? bot.recording_drive_account : account.recording_drive_account;
+  return { ...account, bot_recording_folder_id: folderId || null,
+    bot_recording_folder_name: (bot ? bot.recording_folder_name : account.recording_folder_name) || null,
+    bot_recording_drive_account: driveAccount || null,
+    drive_ready: hasGoogleDriveAccess(account, driveAccount, state) };
 }
 
 

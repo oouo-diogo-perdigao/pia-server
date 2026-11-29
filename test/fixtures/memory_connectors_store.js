@@ -16,6 +16,7 @@ function cloneState(store) {
     profiles: new Map(
       [...store.profiles.entries()].map(([id, row]) => [id, structuredClone(row)]),
     ),
+    bots: new Map([...store.bots].map(([key, row]) => [key, structuredClone(row)])),
   };
 }
 
@@ -43,6 +44,7 @@ export function createMemoryConnectorsStore({ seal, unseal }) {
     accounts: new Map(),
     connectors: new Map(),
     profiles: new Map(),
+    bots: new Map(),
   };
   const writeFailures = [];
   const queryLog = [];
@@ -121,6 +123,10 @@ export function createMemoryConnectorsStore({ seal, unseal }) {
   function executeQuery(target, rawSql, params = []) {
     const sql = String(rawSql).replace(/\s+/g, ' ').trim();
     queryLog.push({ sql, params: structuredClone(params) });
+    if (sql === 'SELECT 1 FROM pia_server.discord_bots WHERE account_id=$1 LIMIT 1') {
+      const bot = [...target.bots.values()].find((bot) => bot.account_id === params[0]);
+      return { rows: bot ? [{ '?column?': 1 }] : [], rowCount: bot ? 1 : 0 };
+    }
 
     if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
       return { rows: [], rowCount: 0 };
@@ -255,6 +261,7 @@ export function createMemoryConnectorsStore({ seal, unseal }) {
   }
 
   return {
+    seedBot(accountId, bot) { committed.bots.set(`${accountId}:${bot.slot}`, { ...bot, account_id: accountId }); },
     addAccount,
     setLegacyProfile,
     seedConnectorPart,

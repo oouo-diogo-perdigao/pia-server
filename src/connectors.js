@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { pool, seal, unseal } from './db.js';
 import { googleToken } from './drive.js';
 import { origin } from './auth.js';
+import { validateBotSlot } from './discord_bots.js';
 
 const providers = ['google', 'microsoft', 'object_storage', 'discord', 'taverns'];
 const sections = new Set(providers.map((id) => 'Connectors/' + id));
@@ -137,6 +138,7 @@ const storageAccounts = (config) => (config.accounts || []).map(
 
 export async function publicConnectors(account) {
   const state = await registry(account);
+  const { rowCount: botCount } = await pool.query('SELECT 1 FROM pia_server.discord_bots WHERE account_id=$1 LIMIT 1', [account.id]);
   return {
     google: oauthAccounts(state.documents['Connectors/google'] || {}),
     microsoft: oauthAccounts(state.documents['Connectors/microsoft'] || {}),
@@ -144,8 +146,7 @@ export async function publicConnectors(account) {
     primaryGoogle: account.drive_refresh ? { email: account.email, id: primaryGoogle } : null,
     objectStorage: storageAccounts(state.documents['Connectors/object_storage'] || {}),
     storageDefault: state.documents['Connectors/object_storage']?.default || '',
-    discord: { configured: Boolean(account.discord_token || state.settings['Connectors/discord']?.DISCORD_BOT_TOKEN),
-      channel: state.settings['Connectors/discord']?.DISCORD_CHANNEL_ID || '' },
+    discord: { configured: Boolean(botCount) },
     taverns: { configured: Boolean(state.settings['Connectors/taverns']?.TAVERNS_BOT_TOKEN),
       destination: state.settings['Connectors/taverns']?.TAVERNS_DESTINATION || '' },
   };
@@ -161,10 +162,22 @@ export async function storageCredential(account, { id, reveal }) {
     { accessKey: secret.access_key || '', hasSecret: Boolean(secret.secret_key) };
 }
 
-export async function botCredential(account, provider) {
+export function hasGoogleDriveAccess(account, driveAccount, state) {
+  if (!driveAccount || driveAccount === primaryGoogle) return Boolean(account.drive_refresh);
+  return Boolean(state?.secrets?.['token:google:' + driveAccount]?.refresh_token);
+}
+
+export async function botCredential(account, data) {
+  const { provider, slot } = typeof data === 'string' ? { provider: data } : data;
   if (provider !== 'discord' && provider !== 'taverns') throw new Error('Conector de bot inválido.');
+  if (provider === 'discord') {
+    validateBotSlot(slot);
+    const { rows: [bot] } = await pool.query('SELECT token FROM pia_server.discord_bots WHERE account_id=$1 AND slot=$2', [account.id, slot]);
+    if (!bot) throw new Error('Bot Discord não encontrado.');
+    return { token: unseal(bot.token) };
+  }
   const { settings } = await runtime(account, provider);
-  return { token: settings[provider === 'discord' ? 'DISCORD_BOT_TOKEN' : 'TAVERNS_BOT_TOKEN'] || '' };
+  return { token: settings.TAVERNS_BOT_TOKEN || '' };
 }
 
 const parseDiscordDestination = (value) => typeof value === 'string' &&
@@ -173,11 +186,9 @@ const parseDiscordDestination = (value) => typeof value === 'string' &&
 async function discordPublicationRuntime(account, selection) {
   if (selection) {
     const [, slot, guildId] = selection;
-    const { rows: [destination] } = await pool.query(`SELECT l.default_channel_id,
-        CASE WHEN l.bot_slot='primary' THEN a.discord_token ELSE b.token END AS token
+    const { rows: [destination] } = await pool.query(`SELECT l.default_channel_id,b.token
       FROM pia_server.discord_guild_links l
-      JOIN pia_server.accounts a ON a.id=l.bot_account_id
-      LEFT JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
+      JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
       WHERE l.bot_account_id=$1 AND l.account_id=$1 AND l.bot_slot=$2 AND l.guild_id=$3`, [account.id, slot, guildId]);
     if (!destination?.token || !destination.default_channel_id) throw new Error('O destino Discord perdeu o vínculo ou o canal padrão.');
     return { config: { destination: slot + ':' + guildId }, settings: {
@@ -185,12 +196,11 @@ async function discordPublicationRuntime(account, selection) {
     } };
   }
   const { rows } = await pool.query(`SELECT l.bot_slot,l.guild_id,l.guild_name,l.default_channel_id,
-      CASE WHEN l.bot_slot='primary' THEN COALESCE(a.discord_bot_name,'PIA') ELSE b.name END AS bot_name
+      b.name AS bot_name
     FROM pia_server.discord_guild_links l
-    JOIN pia_server.accounts a ON a.id=l.bot_account_id
-    LEFT JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
+    JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
     WHERE l.bot_account_id=$1 AND l.account_id=$1 AND l.default_channel_id IS NOT NULL
-      AND CASE WHEN l.bot_slot='primary' THEN a.discord_token IS NOT NULL ELSE b.token IS NOT NULL END
+      AND b.token IS NOT NULL
     ORDER BY bot_name,l.guild_name,l.guild_id`, [account.id]);
   return { settings: {}, config: { destinations: rows.map((row) => ({
     channel: row.bot_slot + ':' + row.guild_id, guild: row.guild_id,
@@ -200,9 +210,10 @@ async function discordPublicationRuntime(account, selection) {
 
 export async function runtime(account, provider, identity) {
   if (!providers.includes(provider)) throw new Error('Conector inválido.');
-  if (provider === 'discord' && identity) {
+  if (provider === 'discord') {
     const selection = parseDiscordDestination(identity);
-    if (identity === 'destinations' || selection) return discordPublicationRuntime(account, selection);
+    if (!identity || identity === 'destinations' || selection) return discordPublicationRuntime(account, selection);
+    throw new Error('Destino Discord inválido.');
   }
   const state = await registry(account);
   const section = 'Connectors/' + provider;
@@ -210,7 +221,6 @@ export async function runtime(account, provider, identity) {
   if (provider === 'google' && account.drive_refresh)
     config.accounts = [...(config.accounts || []), { id: primaryGoogle, label: 'Google da PIA Server', email: account.email }];
   const settings = { ...state.settings[section] };
-  if (provider === 'discord' && account.discord_token) settings.DISCORD_BOT_TOKEN = unseal(account.discord_token);
   if (provider === 'google' && account.folder_id && !settings.GOOGLE_DRIVE_FOLDER_ID)
     settings.GOOGLE_DRIVE_FOLDER_ID = account.folder_id;
   const secret = provider === 'object_storage' && config.accounts?.some((a) => a.id === identity) ?
@@ -224,21 +234,18 @@ const string = (value, limit = 1024) => typeof value === 'string' ? value.trim()
 export async function saveConnector(account, data) {
   const provider = data.provider;
   if (!providers.includes(provider)) throw new Error('Conector inválido.');
+  if (provider === 'discord') throw new Error('Edite o bot e o servidor vinculados por /bless.');
   return edit(account, (state) => {
     const section = 'Connectors/' + provider;
-    if (provider === 'discord' || provider === 'taverns') {
+    if (provider === 'taverns') {
       const settings = state.settings[section] ||= {};
       const token = string(data.token);
-      if (provider === 'taverns' && token) {
+      if (token) {
         if (!/^tavbot_[a-zA-Z0-9_.-]+$/.test(token)) throw new Error('Token Taverns inválido.');
         settings.TAVERNS_BOT_TOKEN = token;
       }
-      if (provider === 'taverns' && data.destination !== undefined) {
+      if (data.destination !== undefined) {
         settings.TAVERNS_DESTINATION = parseTavernsDestination(data.destination).destination;
-      }
-      if (provider === 'discord' && data.channel !== undefined) {
-        if (typeof data.channel !== 'string' || (data.channel && !/^\d{17,20}$/.test(data.channel))) throw new Error('ID de canal Discord inválido.');
-        settings.DISCORD_CHANNEL_ID = string(data.channel, 20);
       }
       return { ok: true };
     }
@@ -285,15 +292,8 @@ export async function saveConnector(account, data) {
 
 export async function removeConnector(account, { provider, id }) {
   if (!providers.includes(provider)) throw new Error('Conector inválido.');
-  if (provider === 'discord') {
-    await pool.query('UPDATE pia_server.accounts SET discord_token=NULL,discord_bot_id=NULL WHERE id=$1', [account.id]);
-  }
+  if (provider === 'discord') throw new Error('Remova o bot pelo cadastro Discord.');
   return edit(account, (state) => {
-    if (provider === 'discord') {
-      delete state.settings['Connectors/' + provider];
-      delete state.documents['Connectors/' + provider];
-      return { ok: true };
-    }
     if (provider === 'taverns') {
       const settings = state.settings['Connectors/taverns'];
       if (settings) {
@@ -311,7 +311,6 @@ export async function removeConnector(account, { provider, id }) {
   });
 }
 
-const discordId = /^\d{17,20}$/;
 const tavernsId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 export function parseTavernsDestination(destination) {
@@ -325,10 +324,12 @@ export function parseTavernsDestination(destination) {
 
 export async function testConnector(account, { provider, destination }) {
   if (typeof destination !== 'string') throw new Error('Informe o canal de teste.');
-  const { settings } = await runtime(account, provider);
+  const selection = provider === 'discord' && parseDiscordDestination(destination);
+  if (provider === 'discord' && !selection) throw new Error('Escolha um servidor vinculado por /bless.');
+  const { settings } = await runtime(account, provider, selection ? destination : undefined);
   let url, token;
-  if (provider === 'discord' && discordId.test(destination)) {
-    url = 'https://discord.com/api/v10/channels/' + destination + '/messages';
+  if (selection) {
+    url = 'https://discord.com/api/v10/channels/' + settings.DISCORD_CHANNEL_ID + '/messages';
     token = settings.DISCORD_BOT_TOKEN;
   } else if (provider === 'taverns') {
     const { tavernId, channelId } = parseTavernsDestination(destination);
@@ -349,42 +350,6 @@ export async function testConnector(account, { provider, destination }) {
   const result = await response.json();
   if (!result.id || ['FILTERED', 'DELETED'].includes(result.status)) throw new Error('O provedor não confirmou a publicação.');
   return { id: result.id };
-}
-
-export async function enableDiscordLink(account, application) {
-  if (!account.discord_token || !discordId.test(application)) throw new Error('Conecte o bot Discord primeiro.');
-  const response = await fetch('https://discord.com/api/v10/applications/' + application + '/commands', {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
-    headers: { Authorization: 'Bot ' + unseal(account.discord_token), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'link', description: 'Vincula este canal às publicações da PIA Server.',
-      type: 1, default_member_permissions: '8', contexts: [0], integration_types: [0] }),
-  });
-  if (!response.ok) throw new Error('Não foi possível registrar /link (HTTP ' + response.status + ').');
-  return edit(account, (state) => {
-    (state.settings['Connectors/discord'] ||= {}).DISCORD_LINK_ENABLED = 'true';
-    return { ok: true };
-  });
-}
-
-export async function linkDiscordChannel(account, interaction) {
-  const channel = interaction.channel;
-  if (!interaction.inGuild() || !interaction.memberPermissions?.has(8n))
-    throw new Error('Somente administradores do servidor podem usar /link.');
-  if (!channel || ![0, 5].includes(channel.type) || !interaction.appPermissions?.has(3072n))
-    throw new Error('Use um canal de texto em que o bot possa ver e enviar mensagens.');
-  await edit(account, (state) => {
-    const settings = state.settings['Connectors/discord'] || {};
-    const config = document(state, 'discord');
-    if (settings.DISCORD_LINK_ENABLED !== 'true') throw new Error('Habilite /link na PIA Server.');
-    const admins = (settings.DISCORD_ADMIN_USER_IDS || '').split(/[\s,;]+/).filter(Boolean);
-    if (admins.length && !admins.includes(interaction.user.id)) throw new Error('Administrador fora da lista autorizada.');
-    const guild = settings.DISCORD_GUILD_ID || config.linked?.guild;
-    if (guild && guild !== interaction.guildId) throw new Error('O bot está vinculado a outro servidor do Discord.');
-    const linked = { guild: interaction.guildId, guild_name: interaction.guild.name, channel: channel.id, name: channel.name };
-    config.channels = [...(config.channels || []).filter((item) => item.channel !== channel.id), linked];
-    config.linked = linked;
-    settings.DISCORD_CHANNEL_ID = channel.id;
-  });
 }
 
 function clientFor(state, provider, useServerGoogle = false) {

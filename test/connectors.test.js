@@ -183,13 +183,13 @@ test('saveConnector saves destination without token, preserves omitted destinati
 
   // Account 2 isolation + Discord regression
   await saveConnector({ id: 2 }, { provider: 'taverns', destination: `${UUID_3}/${UUID_4}` });
-  await saveConnector({ id: 2 }, { provider: 'discord', channel: '123456789012345678' });
+  await assert.rejects(saveConnector({ id: 2 }, { provider: 'discord', channel: '123456789012345678' }), /bless/);
   const pub2 = await publicConnectors({ id: 2, email: 'b@example.com' });
   assert.deepEqual(pub2.taverns, { configured: false, destination: `${UUID_3}/${UUID_4}` });
-  assert.equal(pub2.discord.channel, '123456789012345678');
+  assert.deepEqual(pub2.discord, { configured: false });
   pub1 = await publicConnectors({ id: 1, email: 'a@example.com' });
   assert.equal(pub1.taverns.destination, `${UUID_1}/${UUID_2}`);
-  assert.equal(pub1.discord.channel, '');
+  assert.deepEqual(pub1.discord, { configured: false });
 });
 
 test('testConnector uses shared Taverns UUID parser and preserved token with mocked fetch', async (t) => {
@@ -214,13 +214,13 @@ test('testConnector uses shared Taverns UUID parser and preserved token with moc
   assert.equal(calledAuth, 'Bot tavbot_mock_token');
 });
 
-test('removeConnector for taverns removes only TAVERNS_BOT_TOKEN and preserves TAVERNS_DESTINATION while discord clears all', async (t) => {
+test('removeConnector for taverns removes only TAVERNS_BOT_TOKEN and preserves TAVERNS_DESTINATION and rejects legacy Discord edits', async (t) => {
   const fake = makeFakePool();
   t.mock.method(pool, 'query', fake.query);
   t.mock.method(pool, 'connect', fake.connect);
 
   await saveConnector({ id: 1 }, { provider: 'taverns', token: 'tavbot_initial', destination: `${UUID_1}/${UUID_2}` });
-  await saveConnector({ id: 1 }, { provider: 'discord', channel: '123456789012345678' });
+  await assert.rejects(saveConnector({ id: 1 }, { provider: 'discord', channel: '123456789012345678' }), /bless/);
 
   let rt = await runtime({ id: 1 }, 'taverns');
   assert.equal(rt.settings.TAVERNS_DESTINATION, `${UUID_1}/${UUID_2}`);
@@ -239,8 +239,8 @@ test('removeConnector for taverns removes only TAVERNS_BOT_TOKEN and preserves T
   assert.deepEqual(afterReconnect.taverns, { configured: true, destination: `${UUID_1}/${UUID_2}` });
 
   // Discord disconnect keeps clearing channel and settings
-  await removeConnector({ id: 1 }, { provider: 'discord' });
+  await assert.rejects(removeConnector({ id: 1 }, { provider: 'discord' }), /cadastro Discord/);
   const afterDiscordDisconnect = await publicConnectors({ id: 1, email: 'a@example.com' });
-  assert.equal(afterDiscordDisconnect.discord.channel, '');
+  assert.equal(afterDiscordDisconnect.discord.channel, undefined);
   assert.equal(afterDiscordDisconnect.discord.configured, false);
 });
