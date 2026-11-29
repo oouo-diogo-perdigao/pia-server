@@ -26,6 +26,7 @@ import { receiveMedia } from './media.js';
 import { accessToken, botCredential, hasGoogleDriveAccess, isConnectorCallback, isSecondaryGoogle, migrateConnectorRows, oauthFinish, oauthStart, publicConnectors, registry, removeConnector, runtime, saveConnector, splitProfile, storageCredential, testConnector } from './connectors.js';
 import { renderOAuthCallback } from './oauth_callback.js';
 import { authorizationPage } from './auth_page.js';
+import { helpFiles } from './help_pages.js';
 import { legalFiles } from './legal.js';
 import { publicResponse, sendPublic } from './public_files.js';
 import { sunoCapabilities, sunoRoute } from './suno_auth.js';
@@ -61,6 +62,7 @@ const publicFiles = new Map([
   ['/mantine.css', ['text/css; charset=utf-8', mantineCss]],
   ['/style.css', ['text/css; charset=utf-8', readFileSync(new URL('../web/style.css', import.meta.url))]],
   ...legalFiles(origin),
+  ...helpFiles(),
 ]);
 
 function json(res, status, body) {

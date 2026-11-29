@@ -3,7 +3,8 @@ import { createRequire } from 'node:module';
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ActionIcon, createTheme, MantineProvider } from '@mantine/core';
-import { AudioLines, Code2, Coffee, Eye, FileText, Grid2X2, HardDrive, LogOut, Mail, MessageCircle, Monitor, Plug, ShieldCheck } from 'lucide-react';
+import { AudioLines, CircleHelp, Code2, Coffee, Eye, FileText, Grid2X2, HardDrive, LogOut, Mail, MessageCircle, Monitor, Plug, ShieldCheck, Sparkles } from 'lucide-react';
+import { renderHelpPanelSection } from './help_pages.js';
 
 const require = createRequire(import.meta.url);
 export const mantineCss = readFileSync(require.resolve('@mantine/core/styles.css'));
@@ -11,7 +12,7 @@ const palette = JSON.parse(readFileSync(new URL('../web/palette.json', import.me
 const theme = createTheme({ primaryColor: 'violet', defaultRadius: 'md', fontFamily: 'Inter, Segoe UI, sans-serif', colors: palette });
 const rail = {
   recordings: ['Gravações', AudioLines], devices: ['Computadores', Monitor],
-  mcp: ['MCP', Code2], admin: ['Administração', ShieldCheck], connectors: ['Conectores', Plug],
+  mcp: ['MCP', Code2], help: ['Guias e Ajuda', CircleHelp], admin: ['Administração', ShieldCheck], connectors: ['Conectores', Plug],
 };
 const connectors = {
   google: ['Google', Mail], microsoft: ['Microsoft', Grid2X2], storage: ['Object Storage', HardDrive],
@@ -20,7 +21,7 @@ const connectors = {
 
 function renderControl(group, key) {
   if (group === 'icon') {
-    const icon = { LogOut, Eye, ShieldCheck, FileText }[key];
+    const icon = { LogOut, Eye, ShieldCheck, FileText, CircleHelp, Sparkles }[key];
     if (!icon) throw new Error('Ícone desconhecido: ' + key);
     return renderToStaticMarkup(h(icon, { size: 20, 'aria-hidden': true }));
   }
@@ -39,6 +40,9 @@ export function workspaceHtml(template) {
   const cssVariables = renderToStaticMarkup(h(MantineProvider, {
     theme, forceColorScheme: 'dark', withGlobalClasses: false,
   }));
-  return template.replace('{{mantine-theme}}', cssVariables).replace(/\{\{(rail|connector|icon):([A-Za-z0-9]+)\}\}/g,
-    (_, group, key) => renderControl(group, key));
+  return template
+    .replace('{{mantine-theme}}', cssVariables)
+    .replace('{{help-section}}', renderHelpPanelSection())
+    .replace(/\{\{(rail|connector|icon):([A-Za-z0-9]+)\}\}/g,
+      (_, group, key) => renderControl(group, key));
 }
