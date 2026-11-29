@@ -73,6 +73,32 @@ nav .rail-icon { padding: 0; }
 .account-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .connector-icons { display: flex; gap: .35rem; }
 .connector-panel h3 { margin-bottom: .5rem; }
+.discord-bot {
+  min-inline-size: 0;
+  margin: 1rem 0;
+  padding: .8rem 1rem;
+  background: #191928;
+  border: 1px solid #373250;
+  border-radius: .65rem;
+}
+.discord-bot legend { padding: 0 .35rem; font-weight: 600; }
+.discord-bot-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+  overflow-wrap: anywhere;
+}
+.discord-bot h4, .discord-bot h5 { margin: .85rem 0 .4rem; font-size: 1rem; }
+.discord-bot p { margin: .4rem 0; }
+.discord-bot ul { padding-inline-start: 1.35rem; }
+.discord-bot li + li { margin-top: .65rem; }
+.discord-guild summary span { margin-inline-start: .55rem; }
+.discord-bot a { display: inline-block; margin: .3rem 0; }
+#discord-bots-status:empty, .secret-feedback:empty, .discord-bot .field-error:empty { margin: 0; }
+textarea[aria-invalid="true"] { border-color: #ff7a93; }
+@media (max-width: 760px) {
+  .discord-bot-columns { grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+}
 @media (max-width: 620px) {
   aside { flex-direction: row; justify-content: space-between; flex-wrap: wrap; }
   nav, .rail-bottom { display: flex; align-items: center; flex-wrap: wrap; }
@@ -96,6 +122,8 @@ nav .rail-icon { padding: 0; }
 
 #drive-picker { width: min(34rem, calc(100vw - 2rem)); max-height: 85dvh; overflow: auto; padding: 1.25rem; color: inherit; background: #1c192b; border: 1px solid #514366; border-radius: .85rem; box-sizing: border-box; }
 #drive-picker::backdrop { background: #090811b3; }
+#discord-confirm { max-width: calc(100% - 2rem); padding: 1.25rem; color: inherit; background: #1c192b; border: 1px solid #514366; border-radius: .85rem; }
+#discord-confirm::backdrop { background: #090811b3; }
 .drive-path, .drive-picker-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
 .drive-folders { padding: 0; list-style: none; min-height: 3rem; max-height: 30vh; overflow: auto; }
 .drive-folders button { width: 100%; text-align: left; overflow-wrap: anywhere; }
