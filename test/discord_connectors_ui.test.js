@@ -112,7 +112,8 @@ const guild = (name, extras = {}) => ({ id: guildId, name, ownLink: true, presen
 test('a aba Gravações mantém o processamento e o único seletor Drive fica em Conectores Discord', () => {
   const recording = html.slice(html.indexOf('id="recordings-processing"'), html.indexOf('data-page="mcp"'));
   assert.match(recording, /id="recordings-processing"/);
-  assert.doesNotMatch(recording, /id="(?:drive-picker|recording-destination|drive|connections|folder|rules|example|save-rules|discord-bot-rules|recordings|refresh)"/);
+  assert.match(recording, /id="processed-sessions"/);
+  assert.doesNotMatch(recording, /id="(?:drive-picker|recording-destination|drive|connections|folder|rules|example|save-rules|discord-bot-rules|recordings)"/);
   assert.equal(Array.from(html.matchAll(/id="drive-picker"/g)).length, 1);
   const discord = html.slice(html.indexOf('data-connector-panel="discord"'), html.indexOf('data-connector-panel="taverns"'));
   assert.match(discord, /id="drive-picker"/);

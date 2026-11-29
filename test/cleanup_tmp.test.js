@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 const { cleanupOrphanTemp } = await import('../src/cleanup_tmp.js');
 const { recordingTracks } = await import('../src/recording_format.js');
 
-const sandbox = mkdtempSync(join(tmpdir(), 'pia-cleanup-test-'));
+const sandbox = mkdtempSync(join(import.meta.dirname, '.pia-cleanup-test-'));
 after(() => rmSync(sandbox, { recursive: true, force: true }));
 
 const T1 = '123456789012345678';
@@ -89,4 +88,24 @@ test('never throws: missing dirs, corrupt recording.json and a throwing logger',
   const missing = await cleanupOrphanTemp({ tmpDir: join(sandbox, 'nao-existe'), dataDir: join(sandbox, 'nem-este'), log: () => {} });
   assert.deepEqual(missing, { media: 0, partial: 0, uploaded: 0, errors: 0 });
   await assert.doesNotReject(cleanupOrphanTemp({ tmpDir: 42, dataDir: null, log: null }));
+});
+
+test('keeps uploaded archives and raw tracks until server processing ends', async () => {
+  const { tmp, data, recording } = setup();
+  const waiting = recording('uploaded', { processingMode: 'server' });
+  const voting = recording('uploaded', { processing: { status: 'prepared' }, poll: { status: 'open' } });
+  const failed = recording('uploaded', { processingMode: 'server', publication: { status: 'failed' } });
+  const published = recording('uploaded', { processingMode: 'server', publication: { status: 'published' } });
+  const skipped = recording('uploaded', { processing: { status: 'skipped' } });
+
+  await cleanupOrphanTemp({ tmpDir: tmp, dataDir: data, log: () => {} });
+  for (const { dir, meta } of [waiting, voting, failed]) {
+    assert.ok(existsSync(join(dir, meta.name)));
+    assert.ok(existsSync(join(dir, T1 + '.pcm')));
+  }
+  for (const { dir, meta } of [published, skipped]) {
+    assert.ok(!existsSync(join(dir, meta.name)));
+    assert.ok(!existsSync(join(dir, T1 + '.pcm')));
+    assert.ok(existsSync(join(dir, 'recording.json')));
+  }
 });

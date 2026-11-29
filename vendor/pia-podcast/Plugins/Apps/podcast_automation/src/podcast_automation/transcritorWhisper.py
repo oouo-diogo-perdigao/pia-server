@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import List, Tuple
 from .piaTranscription import PiaTranscription
 from .audioManager import AudioManager
+from .ui_events import emit
 
 
 @dataclass
@@ -76,6 +77,32 @@ class TranscritorWhisper:
         a transcrição em lote com VAD (Voice Activity Detection), gerando um JSON por jogador.
         """
         grupos_pendentes = []
+        total_files = sum(len(files) for files in self.grupos_transcricao.values())
+        participants_total = len(self.grupos_transcricao)
+        completed_files = participants_completed = 0
+
+        def progresso(nome_jogador, estado, percent, duracao=0.0, *, arquivo=False):
+            context = {
+                "label": "Transcrever",
+                "stage_index": 4,
+                "completed": completed_files,
+                "total": total_files,
+                "participants_completed": participants_completed,
+                "participants_total": participants_total,
+                "participant": nome_jogador,
+            }
+            # O serviço fornece o percentual corrente da faixa no próprio evento.
+            if arquivo and estado == "processing":
+                self.pia.progress_context = context
+            emit(
+                "progress",
+                **context,
+                state=estado,
+                percent=percent,
+                processed=duracao if estado == "completed" else 0,
+                duration=duracao,
+                speed=getattr(self.pia, "last_speed", 0) if duracao else 0,
+            )
 
         for nome_jogador, arquivos in self.grupos_transcricao.items():
             caminho_saida = self.json_paths[nome_jogador]
@@ -120,30 +147,33 @@ class TranscritorWhisper:
                             for row in rows
                         ]
                     )
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    print(f"Cache inválido: {caminho_saida}; retranscrevendo pela PIA.")
+                else:
                     if healthy:
                         print(
                             f"Pulando ({caminho_saida}) transcrição já existe e foi validada"
                         )
+                        completed_files += len(arquivos)
+                        participants_completed += 1
+                        progresso(nome_jogador, "completed", 100)
                         continue
                     print(
                         f"Cache com repetição suspeita: {caminho_saida}; retranscrevendo pela PIA."
                     )
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    print(f"Cache inválido: {caminho_saida}; retranscrevendo pela PIA.")
                 self.cache_rebuilt = True
 
             grupos_pendentes.append((arquivos, nome_jogador, caminho_saida))
 
         if not grupos_pendentes:
+            if not participants_total:
+                progresso(None, "completed", 100)
             print(
                 "Pulando Todas as transcrições JSON já existem; modelo não será carregado"
             )
             return
 
         self.carregar_modelo()
-
-        total_files = sum(len(files) for files in self.grupos_transcricao.values())
-        completed_files = total_files - sum(len(group[0]) for group in grupos_pendentes)
 
         total_jogadores = len(grupos_pendentes)
 
@@ -207,6 +237,8 @@ class TranscritorWhisper:
             ) in enumerate(grupos_com_duracao, start=1):
                 resultado = []
                 progresso_jogador = 0.0
+                if not arquivos:
+                    progresso(nome_jogador, "processing", 0)
 
                 barra_jogador = tqdm(
                     disable=os.getenv("CRAIG_GUI_EVENTS") == "1",
@@ -262,11 +294,9 @@ class TranscritorWhisper:
                     for caminho_arquivo in arquivos:
                         duracao_arquivo = duracoes_por_arquivo.get(caminho_arquivo, 0.0)
 
-                        self.pia.progress_context = {
-                            "total": total_files,
-                            "completed": completed_files,
-                            "label": "Transcrever",
-                        }
+                        progresso(
+                            nome_jogador, "processing", 0, duracao_arquivo, arquivo=True
+                        )
                         segmentos = self.pia.transcribe(
                             caminho_arquivo, duracao_arquivo
                         )
@@ -303,19 +333,7 @@ class TranscritorWhisper:
                             atualizar_barras(restante_arquivo)
 
                         completed_files += 1
-                        from podcast_automation.ui_events import emit
-
-                        emit(
-                            "progress",
-                            state="completed",
-                            label="Transcrever",
-                            processed=duracao_arquivo,
-                            duration=duracao_arquivo,
-                            percent=100,
-                            total=total_files,
-                            completed=completed_files,
-                            speed=getattr(self.pia, "last_speed", 0),
-                        )
+                        progresso(nome_jogador, "completed", 100, duracao_arquivo)
 
                         if informacoes is not None:
                             tqdm.write(
@@ -378,6 +396,10 @@ class TranscritorWhisper:
                             Path(caminho_saida).read_bytes()
                         ).hexdigest(),
                     },
+                )
+                participants_completed += 1
+                progresso(
+                    nome_jogador, "completed", 100, duracao_total_jogador
                 )
                 tqdm.write(
                     f"Arquivo JSON gerado para {nome_jogador}: {caminho_saida}\n"

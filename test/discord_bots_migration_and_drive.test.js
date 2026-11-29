@@ -12,6 +12,8 @@ const { botCredential, hasGoogleDriveAccess, isSecondaryGoogle, publicConnectors
 const { botRecordingDestination, guildAccount, requestGuildLink } = await import('../src/discord_guild_links.js');
 const { recordingDestination, recordingFolderPath } = await import('../src/drive.js');
 const { recordingFolder } = await import('../src/recording_format.js');
+const { listProcessedSessions } = await import('../src/server_recording.js');
+const { recordingDriveTarget, needsLocalArchive } = await import('../src/queue.js');
 
 const guild = '100000000000000001';
 const channel = '100000000000000002';
@@ -269,7 +271,9 @@ test('status e reconcile reais: metadados por bot, fila secundária sem Google p
   const deps = { monitor: async () => {}, pool, registry: async () => state, runtimeKey: (id, slot = 'primary') => id + ':' + slot,
     botRecordingDestination, closing: false, recovered: new Set(), recover() {}, runtimes,
     unseal, DiscordRecorder: Recorder, recordings: () => items, isServerRecording: () => false,
-    uploads: new Set(), hasGoogleDriveAccess, isSecondaryGoogle, needsSidecar: () => false,
+    recordingAccounts: [], connectRecordingPanels() {}, serverRecording: { async cleanup() {} },
+    uploads: new Set(), hasGoogleDriveAccess, isSecondaryGoogle, recordingDriveTarget, needsLocalArchive,
+    needsSidecar: () => false,
     processRecording: async (account, item) => { uploaded = item; },
   };
   const reconcile = indexFunction('async function reconcile()', 'await migrate();', deps, 'reconcile');
@@ -277,9 +281,9 @@ test('status e reconcile reais: metadados por bot, fila secundária sem Google p
   assert.equal(destination.bot_recording_folder_id, 'bot-folder');
   assert.equal(destination.drive_ready, true);
   assert.deepEqual(destination.rules, []);
-  assert.equal(uploaded, items[0]);
+  assert.equal(uploaded.meta, items[0].meta);
   const status = indexFunction('async function status(', 'const mcpTools =', {
-    ...deps, discordBots, hasSharedLinkInReview, accountProfile: () => ({}), accountStatusFlags: () => ({}), recordingFolder,
+    ...deps, discordBots, hasSharedLinkInReview, accountProfile: () => ({}), accountStatusFlags: () => ({}), recordingFolder, listProcessedSessions,
   }, 'status');
   const snapshot = await status({ id: 1 }, {});
   assert.equal(snapshot.sharedDiscordLinkInReview, false);
@@ -295,6 +299,7 @@ test('status e reconcile reais: metadados por bot, fila secundária sem Google p
   items.push(...published);
   const history = await status({ id: 1 }, {});
   assert.equal(history.recordings.filter((item) => item.publication?.status === 'published').length, 50);
+  assert.equal(history.processedSessions.length, 51);
   assert.ok(history.recordings.some((item) => item.id === snapshot.recordings[0].id && item.publication?.status === 'pending'));
   items.splice(1);
   const recorder = runtimes.get('1:primary').runtime;

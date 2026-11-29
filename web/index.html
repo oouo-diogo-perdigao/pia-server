@@ -19,6 +19,11 @@
     <p class="pia-legal-footer pia-legal-footer--server">Ao continuar, você concorda com os <a href="/termos">Termos de Serviço</a> e declara ter lido a <a href="/privacidade">Política de Privacidade</a>.</p>
   </section>
 </main>
+<section id="recordings-startup" class="content" aria-labelledby="recordings-startup-title" hidden>
+  <h2 id="recordings-startup-title">Últimas sessões processadas</h2>
+  <p id="recordings-startup-status" role="status"></p>
+  <button id="recordings-startup-retry" type="button" hidden>Tentar novamente</button>
+</section>
 <main id="panel" hidden>
   <aside>
     <nav aria-label="Navegação">
@@ -79,6 +84,15 @@
       </div>
       <p id="processing-feedback" role="status" aria-live="polite"></p>
     </div>
+  </section>
+  <section id="processed-sessions" data-page="recordings" aria-labelledby="processed-sessions-title">
+    <div class="processed-sessions-header">
+      <h2 id="processed-sessions-title">Últimas sessões processadas</h2>
+      <button id="refresh" type="button">Atualizar</button>
+    </div>
+    <p id="processed-sessions-status" role="status"></p>
+    <p id="processed-sessions-empty" role="status" hidden>Nenhuma sessão processada até o momento.</p>
+    <ul id="processed-sessions-list" class="processed-sessions-list" role="list"></ul>
   </section>
   <section data-page="mcp">
     <h2>MCP</h2>

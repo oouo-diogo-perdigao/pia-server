@@ -2,8 +2,6 @@ import { randomInt as cryptoRandomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { read, save } from './state.js';
 
-export const POLL_DURATION_MS = 60 * 60 * 1000;
-export const MAX_POLL_OPTIONS = 20;
 export const MAX_OPTION_LENGTH = 100;
 
 const locks = new Map();
@@ -38,13 +36,14 @@ export function optionVoteCount(option) {
 
 export function pollRemainingMs(poll, now = Date.now()) {
   if (!poll || poll.status !== 'open') return 0;
+  if (!poll.endsAt) return null;
   const endsAt = Date.parse(poll.endsAt);
   if (!Number.isFinite(endsAt)) return 0;
   return Math.max(0, endsAt - now);
 }
 
 export function isPollOpen(poll, now = Date.now()) {
-  return Boolean(poll && poll.status === 'open' && Date.parse(poll.endsAt) > now);
+  return poll?.status === 'open' && (!poll.endsAt || Date.parse(poll.endsAt) > now);
 }
 
 export function selectPollWinner(poll, randomInt = cryptoRandomInt) {
@@ -103,275 +102,110 @@ function loadRecordingMeta(dir) {
   return { path, meta };
 }
 
-export async function openRecordingPoll(dir, {
-  suggestions = [],
-  initialTitle,
-  initialTitleBy,
-  durationMs = POLL_DURATION_MS,
-  now = Date.now,
-} = {}) {
+export function suggestedPollOptions(poll) {
+  return (poll.options || []).filter(({ kind }) => kind === 'suggested').slice(0, 3);
+}
+
+export async function openRecordingPoll(dir, { suggestions = [], campaign, season, episode,
+  durationMs = null, now = Date.now } = {}) {
   return withRecordingLock(dir, () => {
     const { path, meta } = loadRecordingMeta(dir);
-    if (meta.poll) {
-      return { meta, poll: meta.poll, created: false };
-    }
+    if (meta.poll) return { meta, poll: meta.poll, created: false };
 
     const openedMs = now();
     const openedAt = new Date(openedMs).toISOString();
-    const endsAt = new Date(openedMs + durationMs).toISOString();
     const options = [];
     const seen = new Set();
-    let nextOrder = 0;
-    let nextOptionSeq = 1;
-
-    const pushOption = ({ label, kind, createdBy = null, initialSystemVote = false, voters = [] }) => {
-      const clean = cleanOptionLabel(label);
-      if (!clean || clean.length > MAX_OPTION_LENGTH) return false;
+    const addSuggestion = (label) => {
+      const clean = cleanOptionLabel(label).slice(0, MAX_OPTION_LENGTH).trimEnd();
       const key = normalizeOptionKey(clean);
-      if (seen.has(key) || options.length >= MAX_POLL_OPTIONS) return false;
+      if (!key || seen.has(key)) return;
       seen.add(key);
-      options.push({
-        id: 'opt-' + nextOptionSeq++,
-        label: clean,
-        kind,
-        createdAt: openedAt,
-        createdOrder: nextOrder++,
-        createdBy,
-        initialSystemVote,
-        voters: [...new Set(voters)],
-      });
-      return true;
+      options.push({ id: 'opt-' + (options.length + 1), label: clean, kind: 'suggested',
+        createdAt: openedAt, createdOrder: options.length, createdBy: null, voters: [] });
     };
 
-    const rawInitial = initialTitle !== undefined ? initialTitle : meta.sessionTitle;
-    const rawAuthor = initialTitleBy !== undefined ? initialTitleBy : (meta.sessionTitleBy || null);
-    const cleanInitial = cleanOptionLabel(rawInitial);
-    if (cleanInitial) {
-      const truncatedInitial = cleanInitial.slice(0, MAX_OPTION_LENGTH).trim();
-      if (truncatedInitial) {
-        pushOption({
-          label: truncatedInitial,
-          kind: 'custom',
-          createdBy: rawAuthor || null,
-          initialSystemVote: !rawAuthor,
-          voters: rawAuthor ? [rawAuthor] : [],
-        });
-      }
-    }
-
     for (const suggestion of Array.isArray(suggestions) ? suggestions : []) {
-      const clean = cleanOptionLabel(suggestion);
-      if (!clean) continue;
-      pushOption({
-        label: clean.slice(0, MAX_OPTION_LENGTH).trim(),
-        kind: 'suggested',
-        createdBy: null,
-        initialSystemVote: false,
-        voters: [],
-      });
+      if (options.length === 3) break;
+      if (typeof suggestion === 'string') addSuggestion(suggestion);
     }
-
-    if (!options.length) {
-      throw new Error('Nenhuma opção disponível para abrir a enquete.');
+    const number = episode != null ? ' · Episódio ' + episode : '';
+    const seasonLabel = season != null ? ' · Temporada ' + season : '';
+    const base = cleanOptionLabel(campaign || meta.name?.replace(/\.aup\.zip$/i, '') || 'Sessão') + seasonLabel + number;
+    for (let i = 1; options.length < 3; i++) {
+      const suffix = ' · Opção ' + i;
+      addSuggestion(base.slice(0, MAX_OPTION_LENGTH - suffix.length) + suffix);
     }
 
     meta.poll = {
       version: 1,
       status: 'open',
       openedAt,
-      endsAt,
+      endsAt: durationMs == null ? null : new Date(openedMs + durationMs).toISOString(),
       durationMs,
-      nextOrder,
-      nextOptionSeq,
       options,
       closedAt: null,
       winner: null,
     };
-
     save(path, meta);
     return { meta, poll: meta.poll, created: true };
   });
 }
 
-export async function voteRecordingPoll(dir, {
-  optionId,
-  userId,
-  now = Date.now,
-} = {}) {
+function selectRecordingTitle(dir, { userId, now, select, reason }) {
   return withRecordingLock(dir, () => {
     const { path, meta } = loadRecordingMeta(dir);
     const poll = meta.poll;
-    if (!poll || poll.status !== 'open' || Date.parse(poll.endsAt) <= now()) {
-      return {
-        ok: false,
-        code: 'closed',
-        changed: false,
-        alreadyVoted: false,
-        meta,
-        poll: poll || null,
-        message: 'A enquete já foi encerrada.',
-      };
+    const currentMs = now();
+    if (!isPollOpen(poll, currentMs)) {
+      return { ok: false, code: 'closed', meta, poll, message: 'A enquete já foi encerrada.' };
     }
 
-    const option = poll.options.find((item) => item.id === optionId);
-    if (!option) {
-      return {
-        ok: false,
-        code: 'not_found',
-        changed: false,
-        alreadyVoted: false,
-        meta,
-        poll,
-        message: 'Opção não encontrada.',
-      };
-    }
+    const { option, code, message } = select(poll, currentMs);
+    if (!option) return { ok: false, code, meta, poll, message };
 
-    option.voters = Array.isArray(option.voters) ? option.voters : [];
-    if (option.voters.includes(userId)) {
-      return {
-        ok: true,
-        changed: false,
-        alreadyVoted: true,
-        option,
-        meta,
-        poll,
-        message: 'Você já votou em ‘' + option.label + '’. Você pode votar em outras opções também.',
-      };
-    }
-
-    option.voters.push(userId);
+    option.voters = [...new Set([...(option.voters || []), userId])];
+    poll.status = 'closed';
+    poll.closedAt = new Date(currentMs).toISOString();
+    poll.winner = { optionId: option.id, label: option.label, kind: option.kind,
+      votes: 1, tieBreakReason: reason, chosenBy: userId };
     save(path, meta);
-    return {
-      ok: true,
-      changed: true,
-      alreadyVoted: false,
-      option,
-      meta,
-      poll,
-      message: 'Seu voto em ‘' + option.label + '’ foi registrado.',
-    };
+    return { ok: true, changed: true, closedNow: true, meta, poll, option, winner: poll.winner,
+      message: 'Nome escolhido: ‘' + option.label + '’. A publicação será iniciada.' };
   });
 }
 
-export async function addRecordingPollOption(dir, {
-  label,
-  userId,
-  now = Date.now,
-} = {}) {
+export function voteRecordingPoll(dir, { optionId, userId, now = Date.now } = {}) {
+  return selectRecordingTitle(dir, { userId, now, reason: 'first_vote', select(poll) {
+    const option = suggestedPollOptions(poll).find((item) => item.id === optionId);
+    return option ? { option } : { code: 'not_found', message: 'Opção não encontrada.' };
+  } });
+}
+
+export function addRecordingPollOption(dir, { label, userId, now = Date.now } = {}) {
+  return selectRecordingTitle(dir, { userId, now, reason: 'custom_submission', select(poll, currentMs) {
+    const clean = cleanOptionLabel(label);
+    if (!clean) return { code: 'empty', message: 'Informe um nome.' };
+    if (clean.length > MAX_OPTION_LENGTH) return { code: 'too_long', message: 'Informe um nome com até 100 caracteres.' };
+
+    const option = { id: 'custom-' + (poll.nextOptionSeq || poll.options.length + 1), label: clean,
+      kind: 'custom', createdBy: userId, createdAt: new Date(currentMs).toISOString(),
+      createdOrder: poll.options.length, voters: [] };
+    poll.options.push(option);
+    return { option };
+  } });
+}
+
+export function toggleRecordingSeasonEnd(dir, canEdit = () => true) {
   return withRecordingLock(dir, () => {
     const { path, meta } = loadRecordingMeta(dir);
-    const poll = meta.poll;
-    if (!poll || poll.status !== 'open' || Date.parse(poll.endsAt) <= now()) {
-      return {
-        ok: false,
-        code: 'closed',
-        changed: false,
-        duplicate: false,
-        alreadyVoted: false,
-        meta,
-        poll: poll || null,
-        message: 'A enquete já foi encerrada.',
-      };
+    if (meta.poll?.status === 'closed' || meta.publication || meta.processing?.status === 'skipped' || !canEdit(meta)) {
+      throw new Error('O prazo para esta ação terminou.');
     }
-
-    const clean = cleanOptionLabel(label);
-    if (!clean) {
-      return {
-        ok: false,
-        code: 'empty',
-        changed: false,
-        duplicate: false,
-        alreadyVoted: false,
-        meta,
-        poll,
-        message: 'Informe um nome.',
-      };
-    }
-
-    if (clean.length > MAX_OPTION_LENGTH) {
-      return {
-        ok: false,
-        code: 'too_long',
-        changed: false,
-        duplicate: false,
-        alreadyVoted: false,
-        meta,
-        poll,
-        message: 'Informe um nome com até ' + MAX_OPTION_LENGTH + ' caracteres.',
-      };
-    }
-
-    const key = normalizeOptionKey(clean);
-    const existing = poll.options.find((item) => normalizeOptionKey(item.label) === key);
-    if (existing) {
-      existing.voters = Array.isArray(existing.voters) ? existing.voters : [];
-      if (existing.voters.includes(userId)) {
-        return {
-          ok: true,
-          changed: false,
-          duplicate: true,
-          alreadyVoted: true,
-          option: existing,
-          meta,
-          poll,
-          message: 'Essa opção já existe e você já votou nela.',
-        };
-      }
-      existing.voters.push(userId);
-      save(path, meta);
-      return {
-        ok: true,
-        changed: true,
-        duplicate: true,
-        alreadyVoted: false,
-        option: existing,
-        meta,
-        poll,
-        message: 'Essa opção já existe. Seu voto foi registrado nela.',
-      };
-    }
-
-    if (poll.options.length >= MAX_POLL_OPTIONS) {
-      return {
-        ok: false,
-        code: 'limit',
-        changed: false,
-        duplicate: false,
-        alreadyVoted: false,
-        meta,
-        poll,
-        message: 'A enquete atingiu o limite de opções. Você ainda pode votar nas opções existentes.',
-      };
-    }
-
-    const createdAt = new Date(now()).toISOString();
-    const nextOrder = Number.isInteger(poll.nextOrder) ? poll.nextOrder : poll.options.length;
-    const nextOptionSeq = Number.isInteger(poll.nextOptionSeq) ? poll.nextOptionSeq : poll.options.length + 1;
-    const option = {
-      id: 'opt-' + nextOptionSeq,
-      label: clean,
-      kind: 'custom',
-      createdAt,
-      createdOrder: nextOrder,
-      createdBy: userId,
-      initialSystemVote: false,
-      voters: [userId],
-    };
-    poll.nextOrder = nextOrder + 1;
-    poll.nextOptionSeq = nextOptionSeq + 1;
-    poll.options.push(option);
+    meta.seasonEnd = !Boolean(meta.seasonEnd);
+    meta.metadataEdited = true;
     save(path, meta);
-
-    return {
-      ok: true,
-      changed: true,
-      duplicate: false,
-      alreadyVoted: false,
-      option,
-      meta,
-      poll,
-      message: 'Opção adicionada e seu voto registrado.',
-    };
+    return meta;
   });
 }
 
@@ -398,7 +232,7 @@ export async function closeRecordingPoll(dir, {
 
     const currentMs = now();
     const remainingMs = pollRemainingMs(poll, currentMs);
-    if (!force && remainingMs > 0) {
+    if (!force && isPollOpen(poll, currentMs)) {
       return {
         meta,
         poll,
@@ -446,8 +280,9 @@ export async function restoreRecordingPoll(dir, {
     };
   }
 
-  const remainingMs = pollRemainingMs(meta.poll, now());
-  if (remainingMs <= 0 && autoClose) {
+  const currentMs = now();
+  const remainingMs = pollRemainingMs(meta.poll, currentMs);
+  if (!isPollOpen(meta.poll, currentMs) && autoClose) {
     const closed = await closeRecordingPoll(dir, { now, randomInt, force: false });
     return {
       status: 'closed',
