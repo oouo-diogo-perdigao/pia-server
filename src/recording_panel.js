@@ -228,9 +228,7 @@ export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = orig
   } else if (meta.processing?.status === 'waiting') {
     title = 'Aguardando processamento';
     color = 0x5865f2;
-    description = meta.processing.waitingReason === 'previous_publication' ?
-      'Aguardando a publicação da sessão anterior para definir a temporada.' :
-      'Aguardando o término de outras gravações ativas no servidor. O processamento começará automaticamente.';
+    description = 'Aguardando o término de outras gravações ativas no servidor. O processamento começará automaticamente.';
   } else if (meta.processing) {
     const processing = meta.processing;
     color = 0x5865f2;

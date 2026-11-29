@@ -567,11 +567,14 @@ async function reconcile() {
       const { dir, meta } = item;
       if (isServerRecording(account, meta)) {
         if (!needsLocalArchive(meta, true)) {
-          if (pendingRecovery.has(account.id)) await serverRecording.cleanup(account, dir);
+          if (pendingRecovery.has(account.id)) {
+            serverRecording.cleanup(account, dir).catch(() => console.error('Falha na limpeza da gravação.'));
+          }
         } else if (isPollOpen(meta.poll, now)) {
           const panels = panelRuntime(meta, account)?.panels;
           if (panels && !panels.polls.has(meta.id)) {
-            await panels.restorePoll(dir, { autoClose: false, refreshPanel: true });
+            panels.restorePoll(dir, { autoClose: false, refreshPanel: true })
+              .catch(() => console.error('Falha ao restaurar a enquete do podcast.'));
           }
         } else if (meta.processing?.status !== 'failed' && meta.publication?.status !== 'failed') {
           serverToRun.push({ account, item });
@@ -595,7 +598,9 @@ async function reconcile() {
         .finally(() => uploads.delete(account.id));
     }
   }
-  serverToRun.sort((a, b) => chronological(a.item, b.item));
+  const priority = ({ meta }) => meta.publication?.status === 'publishing' ? 0 : meta.poll ? 1 : 2;
+  const queuedAt = ({ meta }) => String(meta.poll?.closedAt || meta.poll?.endsAt || meta.startedAt || '');
+  serverToRun.sort((a, b) => priority(a.item) - priority(b.item) || queuedAt(a.item).localeCompare(queuedAt(b.item)));
   for (const { account, item } of serverToRun) {
     serverRecording.run(account, item).catch(() => console.error('Falha na fila de processamento do podcast.'));
   }

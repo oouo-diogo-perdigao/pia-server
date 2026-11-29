@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
@@ -18,6 +18,12 @@ const date = new Date(clock).toISOString();
 const links = { MP3: 'https://example.com/session.mp3', RSS: 'https://example.com/rss.xml' };
 const result = { published: true, campaign: 'Dragões', season: 2, episode: 3, destination: 'bucket/campaign',
   rssKey: 'campaign/rss.xml', links, publishedAt: date, announcement: ['Dragões - S02E03 - Nome escolhido'] };
+
+function preparedResult(overrides = {}) {
+  return { status: 'prepared', statePath: 'state.json', artifactId: 'artifacts-1', suggestions: ['Sugestão'],
+    summary: { quick: 'Resumo curto', full: 'Resumo completo' }, checkpoints: ['transcribed', 'summarized', 'prepared'],
+    campaign: 'Dragões', rssKey: result.rssKey, season: 2, episode: 3, ...overrides };
+}
 
 function recording(account, fields) {
   const id = randomUUID();
@@ -41,7 +47,7 @@ function fixture(overrides = {}, meta = {}) {
       prepare: async (input, onStage) => {
         calls.push(['prepare', input]);
         await onStage('Transcrever', 4);
-        return { statePath: 'state.json', artifactId: 'artifacts-1', suggestions: ['Sugestão'] };
+        return preparedResult();
       },
       publish: async (input) => { calls.push(['publish', input]); return result; },
     },
@@ -121,11 +127,12 @@ test('recovers publishing after restart with the persisted title and without pre
   const job = fixture({}, {
     processing: { status: 'prepared', statePath: 'state.json', artifactId: 'artifact-legacy' },
     poll: { status: 'closed', winner: { label: 'Escolhido antes do reinício' } },
-    publication: { status: 'publishing' },
+    publication: { status: 'publishing', startsSeason: true },
   });
   await job.run();
   assert.deepEqual(job.calls.map(([event]) => event), ['publish', 'announce']);
   assert.equal(job.calls[0][1].winnerTitle, 'Escolhido antes do reinício');
+  assert.equal(job.calls[0][1].recordingMetadata.startsSeason, true);
 });
 
 test('preserves the chosen title when publication fails', async () => {
@@ -149,7 +156,7 @@ test('serializes preparation across accounts and allows publication while prepar
       async prepare(input) {
         prepared.push(input.recordingId);
         if (prepared.length === 1) { markStarted(); await held; }
-        return { statePath: 'state.json', artifactId: input.recordingId, suggestions: ['Uma opção'] };
+        return preparedResult({ artifactId: input.recordingId });
       },
       async publish() { return result; },
     },
@@ -212,7 +219,7 @@ test('keeps season edits during progress and incorporates the preceding session 
         participantsCompleted: 1, participantsTotal: 3, participant: 'Ana' });
       await progress({ stage: 'Transcrever', stageIndex: 4, completed: 2, total: 3, percent: 60 });
       await stage('Gerar resumo', 6);
-      return { statePath: 'state.json', artifactId: 'id', suggestions: ['Nome'] };
+      return preparedResult();
     } },
   });
   previous = recording(job.account, { startedAt: '2026-11-01T00:00:00Z', state: 'uploaded' });
@@ -239,13 +246,123 @@ test('records missing prerequisites and preserves legacy server eligibility once
   assert.deepEqual(job.calls, []);
 });
 
-test('does not assign the next season while an earlier poll in the same channel can change it', async () => {
-  const job = fixture({}, { startedAt: '2026-11-20T00:00:00Z' });
-  const previous = recording(job.account, { poll: { status: 'open', options: [] } });
+
+test('prepares two sessions in the same channel and publishes in vote order with distinct episodes', async () => {
+  for (const voteSecondFirst of [false, true]) {
+    const prepared = [];
+    const published = [];
+    let season = 1;
+    let episode = 0;
+    const first = fixture({
+      worker: {
+        async prepare(input) {
+          prepared.push(input);
+          // Both prepare operations can see the same feed numbering.
+          return preparedResult({ season, episode: episode + 1 });
+        },
+        async publish(input) {
+          if (input.recordingMetadata.startsSeason && episode > 0) {
+            season++;
+            episode = 0;
+          }
+          episode++;
+          published.push([input.recordingId, season, episode]);
+          return { ...result, season, episode };
+        },
+      },
+    });
+    const second = recording(first.account, { startedAt: '2026-11-20T00:00:00Z' });
+    const third = recording(first.account, { startedAt: '2026-11-21T00:00:00Z' });
+    const castVote = async (recording) => {
+      await voteRecordingPoll(recording.dir, {
+        optionId: recording.get().poll.options[0].id, userId: 'voter', now: () => clock,
+      });
+      await first.run(first.account, recording);
+    };
+
+    await first.run();
+    await first.run(first.account, second);
+    assert.deepEqual(prepared.map(({ recordingId }) => recordingId), [first.get().id, second.get().id]);
+    assert.equal(first.get().poll.status, 'open');
+    assert.equal(second.get().poll.status, 'open');
+
+    if (voteSecondFirst) {
+      await castVote(second);
+      assert.equal(first.get().poll.status, 'open');
+      assert.equal(second.get().publication.episode, 1);
+      await toggleRecordingSeasonEnd(first.dir);
+      await castVote(first);
+      await first.run(first.account, third);
+      await castVote(third);
+      assert.deepEqual(published, [[second.get().id, 1, 1], [first.get().id, 1, 2], [third.get().id, 2, 1]]);
+    } else {
+      await toggleRecordingSeasonEnd(first.dir);
+      await castVote(first);
+      await castVote(second);
+      await first.run(first.account, third);
+      await castVote(third);
+      assert.deepEqual(published, [[first.get().id, 1, 1], [second.get().id, 2, 1], [third.get().id, 2, 2]]);
+    }
+    assert.equal(first.get().seasonEnd, true);
+  }
+});
+
+function storeLegacyPreparation(recording, { checkpoints, summary, missingScript = false }) {
+  const workDir = join(recording.dir, 'podcast');
+  mkdirSync(workDir);
+  const artifacts = { audio_path: join(workDir, 'audio.mp3'), roteiro_path: join(workDir, 'roteiro.txt') };
+  writeFileSync(artifacts.audio_path, 'fake audio');
+  if (!missingScript) writeFileSync(artifacts.roteiro_path, 'fake transcript');
+  const statePath = join(workDir, 'state.json');
+  const artifactId = 'legacy';
+  save(statePath, { status: 'prepared', recordingId: recording.get().id, artifactId, checkpoints, summary, artifacts,
+    rssKey: result.rssKey, suggestions: ['Sugestão do cache'] });
+  recording.patch({ processing: { status: 'prepared', statePath, artifactId, suggestions: ['Sugestão antiga'] } });
+}
+
+test('restores a complete legacy preparation without running the worker again', async () => {
+  const job = fixture();
+  storeLegacyPreparation(job, { checkpoints: ['transcribed', 'summarized'], summary: { quick: 'Curto', full: 'Completo' } });
   await job.run();
-  assert.equal(job.get().processing.waitingReason, 'previous_publication');
   assert.deepEqual(job.calls, []);
-  previous.patch({ poll: { status: 'closed' }, seasonEnd: true, publication: { status: 'published' } });
+  assert.equal(job.get().poll.options[0].label, 'Sugestão do cache');
+  assert.equal(job.get().processing.rssKey, result.rssKey);
+});
+
+test('reprepares a legacy recording missing a transcript even if it says prepared', async () => {
+  const job = fixture();
+  storeLegacyPreparation(job, {
+    checkpoints: ['transcribed', 'summarized'], summary: { quick: 'Curto', full: 'Completo' }, missingScript: true,
+  });
   await job.run();
-  assert.equal(job.calls[0][1].recordingMetadata.startsSeason, true);
+  assert.deepEqual(job.calls.map(([event]) => event), ['prepare']);
+  assert.equal(job.get().poll.options[0].label, 'Sugestão');
+});
+
+test('keeps the poll closed to voters if a new prepare still has no transcript and summary', async () => {
+  let tries = 0;
+  const job = fixture({ worker: { async prepare() {
+    tries++;
+    return preparedResult({ checkpoints: ['transcribed', 'prepared'], summary: { quick: '', full: '' } });
+  } } });
+  storeLegacyPreparation(job, { checkpoints: ['prepared'], summary: { quick: '', full: '' } });
+  await job.run();
+  assert.equal(tries, 1);
+  assert.equal(job.get().poll, undefined);
+  assert.equal(job.get().processing.status, 'failed');
+});
+
+test('does not reprepare a legacy recording whose poll was already opened or published', async () => {
+  const job = fixture();
+  storeLegacyPreparation(job, { checkpoints: ['prepared'], summary: {} });
+  job.patch({ poll: { status: 'open', options: [{ id: 'opt-1', kind: 'suggested', label: 'Já em votação' }] } });
+  await job.run();
+  assert.deepEqual(job.calls, []);
+  assert.equal(job.get().poll.options[0].label, 'Já em votação');
+
+  job.patch({ poll: { status: 'closed', winner: { label: 'Título publicado' } },
+    publication: { status: 'published', winnerTitle: 'Título publicado' } });
+  await job.run();
+  assert.deepEqual(job.calls, []);
+  assert.equal(job.get().publication.winnerTitle, 'Título publicado');
 });

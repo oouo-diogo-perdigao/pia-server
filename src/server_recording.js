@@ -1,14 +1,9 @@
-import { join } from 'node:path';
+import { statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { needsLocalArchive, patchRecording, previousRecording, recordingDriveTarget, recordings } from './queue.js';
 import { closeRecordingPoll, isPollOpen, openRecordingPoll, recordingMetaPath } from './recording_poll.js';
 import { read } from './state.js';
 
-const waitStages = {
-  active_recording: 'Aguardando término de outra gravação ativa no servidor',
-  previous_publication: 'Aguardando publicação da sessão anterior',
-};
-const waitsForPreviousPublication = (previous) =>
-  previous?.poll && !['published', 'failed'].includes(previous.publication?.status);
 const phases = ['extract', 'mix', 'compile', 'transcribe', 'summary'];
 const workerPhases = ['extract', 'extract', 'mix', 'compile', 'transcribe', 'transcribe', 'summary'];
 const workerStages = ['Obter ZIP', 'Extrair e identificar', 'Mixar áudio', 'Editar e compilar',
@@ -57,19 +52,63 @@ export function formatProcessedSession(meta, workerState = {}) {
   };
 }
 
+function workerStateForRecording(dir, id) {
+  try {
+    const state = read(join(dir, 'podcast', 'state.json'), null);
+    return state?.recordingId === id ? state : null;
+  } catch { return null; }
+}
+
+function publishedRecording({ dir, meta }) {
+  if (meta.publication?.status !== 'published') return null;
+  // Older recording.json files only recorded the publication and announcement flags.
+  const state = dir && !meta.publication.publishedAt ? workerStateForRecording(dir, meta.id) : null;
+  return formatProcessedSession(meta, state?.published === true ? state : undefined);
+}
+
+const publicationDate = (session) => Date.parse(session.publishedAt) || 0;
+
 export function listProcessedSessions(items) {
-  return items.flatMap(({ dir, meta }) => {
-    if (meta.publication?.status !== 'published') return [];
-    let workerState;
-    if (dir && !meta.publication.publishedAt) {
-      // Older recording.json files only recorded the publication and announcement flags.
-      try {
-        const state = read(join(dir, 'podcast', 'state.json'), null);
-        if (state?.published === true && state.recordingId === meta.id) workerState = state;
-      } catch { /* Historical metadata is optional. */ }
-    }
-    return [formatProcessedSession(meta, workerState)];
-  }).sort((a, b) => (Date.parse(b.publishedAt) || 0) - (Date.parse(a.publishedAt) || 0));
+  return items.map(publishedRecording).filter(Boolean)
+    .sort((a, b) => publicationDate(b) - publicationDate(a));
+}
+
+function startsSeasonForPublication(account, dir, meta) {
+  const rssKey = meta.processing?.rssKey ?? workerStateForRecording(dir, meta.id)?.rssKey;
+  // An open poll can still change its season flag. Only a confirmed publication can advance the next season.
+  const previous = recordings(account)
+    .filter(({ meta: candidate }) => candidate.guildId === meta.guildId && candidate.channelId === meta.channelId)
+    .flatMap((item) => {
+      const session = publishedRecording(item);
+      if (!session || (rssKey && session.rssKey && session.rssKey !== rssKey)) return [];
+      return [{ ...session, seasonEnd: item.meta.seasonEnd }];
+    }).sort((a, b) => publicationDate(b) - publicationDate(a) ||
+      (b.season ?? 0) - (a.season ?? 0) || (b.episode ?? 0) - (a.episode ?? 0))[0];
+  return previous?.seasonEnd === true;
+}
+
+function hasCompletePreparation(result) {
+  return Array.isArray(result?.checkpoints) && result.checkpoints.includes('transcribed') &&
+    result.checkpoints.includes('summarized') &&
+    Boolean(stringOrNull(result.summary?.quick) && stringOrNull(result.summary?.full));
+}
+
+function restorePreparedRecording(dir, meta) {
+  const processing = meta.processing;
+  const statePath = join(dir, 'podcast', 'state.json');
+  if (processing?.status !== 'prepared' || typeof processing.statePath !== 'string' ||
+      resolve(processing.statePath) !== resolve(statePath) || !processing.artifactId) return null;
+
+  const state = workerStateForRecording(dir, meta.id);
+  if (state?.status !== 'prepared' || state.artifactId !== processing.artifactId || !hasCompletePreparation(state)) return null;
+  try {
+    const files = [state.artifacts?.audio_path, state.artifacts?.roteiro_path];
+    if (!files.every((file) => typeof file === 'string' && statSync(file, { throwIfNoEntry: false })?.isFile())) return null;
+    return { ...processing, campaign: state.campaign, season: state.season, episode: state.episode, rssKey: state.rssKey,
+      suggestions: state.suggestions ?? processing.suggestions };
+  } catch {
+    return null;
+  }
 }
 
 export async function podcastSessionsForDevice(authorization, authenticateDevice) {
@@ -158,18 +197,16 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
 
     if (!meta.poll) {
       if (meta.processing?.status === 'failed' || !panels) return;
-      let prepared = meta.processing?.status === 'prepared' ? meta.processing : null;
+      let prepared = restorePreparedRecording(dir, meta);
       if (!prepared) {
         const reporter = progressReporter(update, now, progressThrottleMs);
-        const wait = (reason) => {
-          if (meta.processing?.status !== 'waiting' || meta.processing.waitingReason !== reason) {
-            return update({ processing: { status: 'waiting', stage: waitStages[reason],
-              waitingReason: reason, updatedAt: new Date(now()).toISOString() } });
-          }
+        const waitForRecording = () => {
+          if (meta.processing?.status === 'waiting' && meta.processing.waitingReason === 'active_recording') return;
+          return update({ processing: { status: 'waiting', stage: 'Aguardando término de outra gravação ativa no servidor',
+            waitingReason: 'active_recording', updatedAt: new Date(now()).toISOString() } });
         };
         try {
-          if (await hasActiveRecording()) return wait('active_recording');
-          if (waitsForPreviousPublication(previousRecording(account, meta))) return wait('previous_publication');
+          if (await hasActiveRecording()) return waitForRecording();
           const config = await resolveConfig(account, meta);
           if (config.missing.length) {
             await update({ processing: { status: 'failed', missingConfig: config.missing } });
@@ -177,9 +214,8 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
           }
           const { archive } = await prepareArchive(account, { dir, meta });
           // The Drive upload and configuration lookup can outlive a new recording starting.
-          if (await hasActiveRecording()) return wait('active_recording');
+          if (await hasActiveRecording()) return waitForRecording();
           const previousAtStart = previousRecording(account, meta);
-          if (waitsForPreviousPublication(previousAtStart)) return wait('previous_publication');
           // Start the worker in this turn, before waiting for the Discord request.
           void reporter.start()?.catch(() => console.error('Falha ao atualizar o progresso do podcast.'));
           prepared = await worker.prepare({
@@ -197,7 +233,9 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
               stage: 'Gravação abaixo da duração mínima', updatedAt: new Date(now()).toISOString() } });
             return cleanup(account, dir);
           }
-          if (!prepared.statePath || !prepared.artifactId) throw new Error('Artefatos indisponíveis');
+          if (!prepared.statePath || !prepared.artifactId || !hasCompletePreparation(prepared)) {
+            throw new Error('Transcrição ou resumo indisponível.');
+          }
         } catch {
           reporter.stop();
           const progress = reporter.current();
@@ -212,6 +250,8 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
         await update({ processing: prepared });
       }
 
+      // Restore feed metadata for recordings persisted by earlier versions of the Node runner.
+      if (meta.processing?.rssKey !== prepared.rssKey) await update({ processing: prepared });
       const opened = await openRecordingPoll(dir, { ...prepared, now });
       meta = opened.meta;
     }
@@ -234,8 +274,10 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
 
   async function publish(account, dir, meta, update, panels) {
     const winner = meta.poll.winner;
-    if (!winner || !panels || ['failed', 'published'].includes(meta.publication?.status)) return;
-    void update({ publication: { status: 'publishing' } })?.catch(() => {
+    const status = meta.publication?.status;
+    if (!winner || ['failed', 'published'].includes(status) || (!panels && status !== 'publishing')) return;
+    const startsSeason = meta.publication?.startsSeason ?? startsSeasonForPublication(account, dir, meta);
+    void update({ publication: { status: 'publishing', startsSeason } })?.catch(() => {
       console.error('Falha ao atualizar o estado de publicação do podcast.');
     });
     let result;
@@ -247,6 +289,7 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
         statePath: meta.processing?.statePath,
         artifactId: meta.processing?.artifactId,
         winnerTitle: winner.label,
+        recordingMetadata: { startsSeason },
         account: config.value,
         publishDirect: true,
       });
