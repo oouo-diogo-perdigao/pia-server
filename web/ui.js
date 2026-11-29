@@ -404,6 +404,7 @@ async function refresh() {
     picture.hidden = true;
     element('account-initial').hidden = false;
   }
+  element('discord-shared-review').hidden = state.sharedDiscordLinkInReview !== true;
   renderDiscordBots(state.discordBots ?? []);
   const list = await api('devices');
   if (request !== statusRequest) return;

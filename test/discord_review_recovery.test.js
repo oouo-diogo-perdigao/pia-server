@@ -8,7 +8,7 @@ process.env.PIA_ENCRYPTION_KEY ||= '33'.repeat(32);
 process.env.PIA_ADMIN_EMAIL ||= 'admin@example.invalid';
 const { migrate, pool, seal } = await import('../src/db.js');
 const { hash } = await import('../src/state.js');
-const { discordBots, saveDiscordBot } = await import('../src/discord_bots.js');
+const { discordBots, hasSharedLinkInReview, saveDiscordBot } = await import('../src/discord_bots.js');
 const { requestGuildLink, guildLinkRequest, confirmGuildLink, guildAccount } = await import('../src/discord_guild_links.js');
 
 let next = 800000000000000000n + BigInt('0x' + randomBytes(6).toString('hex')) * 100n;
@@ -105,9 +105,13 @@ async function scenarios(t, query, postgres) {
       assert.equal(JSON.stringify(ownerBots).includes(f.channel), false);
       assert.equal(JSON.stringify(ownerBots).includes(f.role), false);
       assert.deepEqual(await discordBots(f.original, () => null), []);
+      assert.equal(await hasSharedLinkInReview(f.original.id), true);
+      assert.equal(await hasSharedLinkInReview(f.owner.id), false);
+      assert.equal(await hasSharedLinkInReview(f.other.id), false);
       const token = await f.request();
       await assert.rejects(confirmGuildLink(token, f.owner.id), /revisão/);
       await confirmGuildLink(token, f.original.id);
+      assert.equal(await hasSharedLinkInReview(f.original.id), false);
       const [link] = await f.rows('SELECT * FROM pia_server.discord_guild_links WHERE guild_id=$1 AND bot_account_id=$2 AND bot_slot=$3', [f.guild, f.owner.id, f.slotA]);
       assert.deepEqual(link.rules, rules === 'empty' ? [] : [f.legacyRules[0]]);
       assert.equal(link.account_id, f.original.id);

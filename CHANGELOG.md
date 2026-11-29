@@ -5,7 +5,7 @@
 ### 0006 — Conectores Discord e gravações por bot (em desenvolvimento)
 
 - Em Conectores → Discord, cada bot passa a ter um card com sua conta Google, pasta do Drive, gravações pendentes e regras por servidor. O bot principal legado entra na mesma lista com os vínculos existentes.
-- Quando dois bots disputam o slot principal na migração, ambos conservam a credencial e o destino do Drive. O card sinaliza vínculos em revisão. Para recuperar o canal, os cargos e as regras de um vínculo, execute `/bless` no servidor com o bot escolhido e confirme na conta PIA que já estava vinculada.
+- Quando dois bots disputam o slot principal na migração, ambos conservam a credencial e o destino do Drive. O card sinaliza vínculos em revisão. Quem vinculou um bot compartilhado recebe o aviso em Conectores → Discord. Para recuperar o canal, os cargos e as regras, execute `/bless` no servidor com o bot escolhido e confirme na conta PIA que já estava vinculada.
 - Os conectores Discord e Taverns permitem mostrar e ocultar o token do bot na sessão autenticada.
 - O vínculo de servidores passa a usar `/bless`. O comando `/autorecord on` aceita gatilhos por usuário ou cargo e conta somente participantes humanos. O comando `/autorecord view` mostra sala, autoria e condições de início e fim de cada regra.
 

@@ -119,6 +119,17 @@ test('a aba Gravações mantém o processamento e o único seletor Drive fica em
   assert.match(css, /@media \(max-width: 760px\)\s*\{\s*\.discord-bot-columns \{ grid-template-columns: minmax\(0, 1fr\)/);
 });
 
+test('a PIA originalmente vinculada vê o aviso mesmo sem um card do bot compartilhado', async () => {
+  const page = simulate(() => undefined, { discordBots: [], sharedDiscordLinkInReview: true });
+  page.select('discord');
+  await page.ui.refresh();
+  assert.equal(page.element('discord-shared-review').hidden, false);
+  assert.equal(find(page.element('discord-bots'), (node) => node.tag === 'fieldset'), undefined);
+  page.state.sharedDiscordLinkInReview = false;
+  await page.ui.refresh();
+  assert.equal(page.element('discord-shared-review').hidden, true);
+});
+
 test('aviso de revisão descreve apenas o card sinalizado e acompanha o bot após atualização', async () => {
   const legacySlot = 'e2d3171b-c22b-4d30-aed7-ed24778c7f8d';
   const main = bot('primary', 'Bot A', { guilds: [guild('Servidor A')], reviewPending: false });

@@ -76,6 +76,8 @@ export async function migrate() {
       linked_by text NOT NULL, bot_slot text NOT NULL DEFAULT 'primary', PRIMARY KEY (guild_id, bot_account_id, bot_slot)
     );
     ALTER TABLE pia_server.discord_guild_links ADD COLUMN IF NOT EXISTS bot_slot text NOT NULL DEFAULT 'primary';
+    CREATE INDEX IF NOT EXISTS discord_shared_review_by_account ON pia_server.discord_guild_links(account_id)
+      WHERE bot_account_id<>account_id AND bot_slot LIKE 'review-primary:%';
     DO $guild_links$
     BEGIN
       IF EXISTS (SELECT 1 FROM pg_constraint

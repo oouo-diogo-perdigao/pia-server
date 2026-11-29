@@ -71,6 +71,14 @@ export async function saveDiscordBot(account, data) {
   return { ok: true, slot };
 }
 
+export async function hasSharedLinkInReview(accountId) {
+  const { rows: [result] } = await pool.query(`SELECT EXISTS (
+    SELECT 1 FROM pia_server.discord_guild_links
+    WHERE account_id=$1 AND bot_account_id<>account_id AND bot_slot LIKE 'review-primary:%'
+  ) AS pending`, [accountId]);
+  return result.pending;
+}
+
 export async function discordBots(account, getRuntime) {
   const { rows: bots } = await pool.query(`SELECT b.slot,b.name,b.discord_id,b.recording_folder_id,b.recording_folder_name,b.recording_drive_account,
     EXISTS(SELECT 1 FROM pia_server.discord_guild_links r WHERE r.bot_account_id=b.account_id AND r.account_id=$1

@@ -3,7 +3,7 @@ import { recordingFolder } from './recording_format.js';
 import { approveDeviceLogin, beginDeviceLogin, deviceLoginDetails, pollDeviceLogin } from './device_login.js';
 import { issueMcpToken } from './mcp_tokens.js';
 import { botRecordingDestination, confirmGuildLink, guildLinkRequest } from './discord_guild_links.js';
-import { discordBots, saveDiscordBot, saveDiscordGuild, testDiscordGuild, validateBotSlot } from './discord_bots.js';
+import { discordBots, hasSharedLinkInReview, saveDiscordBot, saveDiscordGuild, testDiscordGuild, validateBotSlot } from './discord_bots.js';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { delimiter, resolve } from 'node:path';
@@ -88,7 +88,7 @@ async function status(account, req) {
   return {
     ...accountProfile(account), ...accountStatusFlags(account, req), discordConfigured: bots.length > 0,
     discordConnected: bots.some((bot) => bot.connected), discordError: bots.find((bot) => bot.error)?.error || '',
-    discordBots: bots,
+    discordBots: bots, sharedDiscordLinkInReview: await hasSharedLinkInReview(account.id),
     driveConnected: Boolean(account.drive_refresh), folderId: recordingFolder(account), folderName: account.recording_folder_name,
     recordingDriveAccount: account.recording_drive_account, rules: account.rules,
     recordings: recordings(account).map(({ meta }) => ({
