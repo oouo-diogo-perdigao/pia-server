@@ -20,47 +20,40 @@ export async function identifyDiscordBot(token, request = fetch) {
   return bot;
 }
 
-export async function saveDiscordBot(account, data) {
-  const slot = data.slot === 'new' ? randomUUID() : data.slot ?? 'primary';
+export function validateBotSlot(slot) {
   if (typeof slot !== 'string' || !/^(primary|dark|[0-9a-f-]{36})$/.test(slot)) throw new Error('Bot Discord inválido.');
-  const primary = slot === 'primary';
+  return slot;
+}
+
+export async function saveDiscordBot(account, data) {
+  const slot = validateBotSlot(data.slot === 'new' ? randomUUID() : data.slot);
   const name = typeof data.name === 'string' ? data.name.trim() : '';
   if (name.length > 80 || (data.slot === 'new' && !name)) throw new Error('Informe um nome de até 80 caracteres para o bot.');
   const token = typeof data.token === 'string' ? data.token.trim() : '';
-  const remove = data.remove === true && !primary;
+  const remove = data.remove === true;
+  if (remove && data.slot === 'new') throw new Error('Bot Discord inválido.');
   const bot = remove || (!token && data.slot !== 'new' && name) ? null : await identifyDiscordBot(token);
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
-    const { rows: [owner] } = await db.query('SELECT discord_bot_id FROM pia_server.accounts WHERE id=$1 FOR UPDATE', [account.id]);
-    if (remove || (primary && bot && owner.discord_bot_id !== bot.id)) {
+    await db.query('SELECT id FROM pia_server.accounts WHERE id=$1 FOR UPDATE', [account.id]);
+    if (remove) {
       await db.query('DELETE FROM pia_server.discord_link_requests WHERE bot_account_id=$1 AND bot_slot=$2', [account.id, slot]);
       await db.query('DELETE FROM pia_server.discord_guild_links WHERE bot_account_id=$1 AND bot_slot=$2', [account.id, slot]);
     }
     if (remove) {
       await db.query('DELETE FROM pia_server.discord_bots WHERE account_id=$1 AND slot=$2', [account.id, slot]);
     } else if (!bot) {
-      const updated = primary
-        ? await db.query('UPDATE pia_server.accounts SET discord_bot_name=$2 WHERE id=$1 AND discord_token IS NOT NULL', [account.id, name])
-        : await db.query('UPDATE pia_server.discord_bots SET name=$3 WHERE account_id=$1 AND slot=$2', [account.id, slot, name]);
+      const updated = await db.query('UPDATE pia_server.discord_bots SET name=$3 WHERE account_id=$1 AND slot=$2', [account.id, slot, name]);
       if (!updated.rowCount) throw new Error('Bot Discord não encontrado.');
     } else {
       await db.query("SELECT pg_advisory_xact_lock(hashtextextended('pia-discord-bot:' || $1, 0))", [bot.id]);
-      const duplicate = await db.query(`SELECT 1 FROM pia_server.accounts WHERE discord_bot_id=$1 AND (id<>$2 OR $3<>'primary')
-        UNION ALL SELECT 1 FROM pia_server.discord_bots WHERE discord_id=$1 AND (account_id<>$2 OR slot<>$3)`,
+      const duplicate = await db.query(`SELECT 1 FROM pia_server.discord_bots WHERE discord_id=$1 AND (account_id<>$2 OR slot<>$3)`,
       [bot.id, account.id, slot]);
       if (duplicate.rowCount) throw new Error('Este bot já está cadastrado em outra conexão.');
-      if (primary) {
-        await db.query(`UPDATE pia_server.accounts SET discord_token=$2, discord_bot_id=$3,
-          discord_bot_name=COALESCE(NULLIF($4,''),discord_bot_name,$5) WHERE id=$1`,
-        [account.id, seal(token), bot.id, name, bot.username || 'PIA']);
-      } else if (data.slot === 'new' || slot === 'dark') {
-        const saved = await db.query(`INSERT INTO pia_server.discord_bots(account_id,slot,name,token,discord_id)
-          VALUES($1,$2,$3,$4,$5) ON CONFLICT(account_id,slot) DO UPDATE
-          SET name=COALESCE(NULLIF($6,''),discord_bots.name),token=EXCLUDED.token
-          WHERE discord_bots.discord_id=EXCLUDED.discord_id`,
-        [account.id, slot, name || (slot === 'dark' ? 'PIA Darth' : bot.username), seal(token), bot.id, name]);
-        if (!saved.rowCount) throw new Error('O token pertence a outro bot. Cadastre-o separadamente.');
+      if (data.slot === 'new') {
+        await db.query(`INSERT INTO pia_server.discord_bots(account_id,slot,name,token,discord_id)
+          VALUES($1,$2,$3,$4,$5)`, [account.id, slot, name, seal(token), bot.id]);
       } else {
         const saved = await db.query(`UPDATE pia_server.discord_bots SET token=$4,name=COALESCE(NULLIF($5,''),name)
           WHERE account_id=$1 AND slot=$2 AND discord_id=$3`, [account.id, slot, bot.id, seal(token), name]);
@@ -78,12 +71,24 @@ export async function saveDiscordBot(account, data) {
   return { ok: true, slot };
 }
 
+export async function hasSharedLinkInReview(accountId) {
+  const { rows: [result] } = await pool.query(`SELECT EXISTS (
+    SELECT 1 FROM pia_server.discord_guild_links
+    WHERE account_id=$1 AND bot_account_id<>account_id AND bot_slot LIKE 'review-primary:%'
+  ) AS pending`, [accountId]);
+  return result.pending;
+}
+
 export async function discordBots(account, getRuntime) {
-  const { rows: bots } = await pool.query('SELECT slot,name,discord_id FROM pia_server.discord_bots WHERE account_id=$1 ORDER BY name,slot', [account.id]);
-  if (account.discord_token) bots.unshift({ slot: 'primary', name: account.discord_bot_name || 'PIA', discord_id: account.discord_bot_id });
+  const { rows: bots } = await pool.query(`SELECT b.slot,b.name,b.discord_id,b.recording_folder_id,b.recording_folder_name,b.recording_drive_account,
+    EXISTS(SELECT 1 FROM pia_server.discord_guild_links r WHERE r.bot_account_id=b.account_id AND r.account_id=$1
+      AND r.bot_slot ~ '^review-primary:[0-9]{17,20}:[0-9]{17,20}$'
+      AND split_part(r.bot_slot,':',2)<>split_part(r.bot_slot,':',3)
+      AND b.discord_id IN (split_part(r.bot_slot,':',2),split_part(r.bot_slot,':',3))) AS review_pending
+    FROM pia_server.discord_bots b WHERE b.account_id=$1 ORDER BY b.name,b.slot`, [account.id]);
   const { rows: links } = await pool.query(`SELECT guild_id,guild_name,bot_slot,account_id,default_channel_id,rules
     FROM pia_server.discord_guild_links WHERE bot_account_id=$1`, [account.id]);
-  return bots.map(({ slot, name, discord_id }) => {
+  return bots.map(({ slot, name, discord_id, recording_folder_id, recording_folder_name, recording_drive_account, review_pending }) => {
     const runtime = getRuntime(slot);
     const connected = runtime?.client.isReady() || false;
     const application = runtime?.client.application?.id || discord_id;
@@ -92,6 +97,9 @@ export async function discordBots(account, getRuntime) {
     const guildIds = new Set([...liveGuilds.keys(), ...botLinks.keys()]);
     return {
       slot, name, connected, error: runtime?.error || runtime?.commandsError || '',
+      reviewPending: Boolean(review_pending),
+      folderId: recording_folder_id || null, folderName: recording_folder_name || null,
+      recordingDriveAccount: recording_drive_account || null,
       inviteUrl: application ? 'https://discord.com/oauth2/authorize?' + new URLSearchParams({
         client_id: application, scope: 'bot applications.commands', integration_type: '0',
         permissions: (PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages |
@@ -103,7 +111,7 @@ export async function discordBots(account, getRuntime) {
         const ownLink = link?.account_id === account.id;
         return { id, name: guild?.name || link?.guild_name || id, present: Boolean(guild),
           linked: Boolean(link), ownLink, defaultChannelId: ownLink ? link.default_channel_id : null,
-          rules: ownLink && slot !== 'primary' ? link.rules ?? [] : undefined };
+          rules: ownLink ? link.rules ?? [] : undefined };
       }),
     };
   });
@@ -136,7 +144,6 @@ export async function testDiscordGuild(account, runtime, guildId) {
 
 export async function saveDiscordGuild(account, runtime, { guildId, defaultChannelId, rules }) {
   requireGuild(runtime, guildId);
-  if (rules !== undefined && runtime.slot === 'primary') throw new Error('Edite as regras da PIA em Gravações.');
   if (rules !== undefined) {
     rules = validateRules(rules);
     if (rules.some((rule) => rule.guildId !== guildId)) throw new Error('Todas as regras devem pertencer ao servidor selecionado.');

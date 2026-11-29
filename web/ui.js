@@ -1,9 +1,8 @@
 const element = (id) => document.getElementById(id);
 const say = (text) => { element('feedback').textContent = text; };
-let savedRules = null;
-let savingRules = false;
-let selectedDriveAccount = '';
 let currentState = null;
+let statusRequest = 0;
+const savedDriveFolders = new Map();
 let savedPro = null;
 let savedServerProcessing = false;
 let draftServerProcessing = null;
@@ -14,8 +13,6 @@ let adminAccountsLoaded = false;
 let loadingAdminAccounts = false;
 const adminBusyIds = new Set();
 
-const rulesDirty = () => savedRules !== null && element('rules').value !== savedRules;
-function updateRulesButton() { element('save-rules').disabled = savingRules || !rulesDirty(); }
 const isProcessingDirty = () => savedPro === true && draftServerProcessing !== null && draftServerProcessing !== savedServerProcessing;
 const isValidEmail = (value) => typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 254;
 
@@ -55,23 +52,6 @@ function on(id, action, remainsDisabled = () => false) {
   };
 }
 
-let destinationRequest = 0;
-let currentRecordingFolder;
-let destinationLabel;
-async function showRecordingPath() {
-  const id = currentRecordingFolder;
-  const request = ++destinationRequest;
-  if (!id) return;
-  const label = element('recording-destination');
-  try {
-    const result = await api('recording-folder');
-    if (request === destinationRequest && result.id === id && result.path.length)
-      label.textContent = result.path.join(' / ');
-  } catch {
-    if (request === destinationRequest) label.textContent = destinationLabel + ' · caminho indisponível';
-  }
-}
-
 function currentPage() {
   const [section] = (location.hash || '').split('/');
   return section ? section.slice(1) : 'recordings';
@@ -101,10 +81,13 @@ function computeMissingPrerequisites(state) {
       if (typeof item === 'string') {
         const lower = item.toLowerCase();
         if (lower.includes('bucket') || lower.includes('storage')) return { label: item, href: '#connectors/storage', linkText: 'Conectores / Object Storage' };
-        if (lower.includes('campanha') || lower.includes('regra')) return { label: item, href: '#recordings', linkText: 'Regras de gravação' };
+        if (lower.includes('campanha') || lower.includes('regra')) return { label: item, href: '#connectors/discord', linkText: 'Conectores / Discord' };
         return { label: item };
       }
-      return item;
+      const label = item?.label?.toLowerCase() || '';
+      return label.includes('campanha') || label.includes('regra')
+        ? { ...item, href: '#connectors/discord', linkText: 'Conectores / Discord' }
+        : item;
     });
   }
   const missing = [];
@@ -116,9 +99,11 @@ function computeMissingPrerequisites(state) {
   }
   const hasCampaign = state?.hasCampaign !== undefined
     ? Boolean(state.hasCampaign)
-    : (Array.isArray(state?.rules) ? state.rules.length > 0 : true);
+    : (Array.isArray(state?.discordBots)
+        ? state.discordBots.some((bot) => bot.guilds?.some((guild) => guild.ownLink && guild.rules?.length))
+        : (Array.isArray(state?.rules) ? state.rules.length > 0 : true));
   if (!hasCampaign) {
-    missing.push({ label: 'campanha/regras de gravação', href: '#recordings', linkText: 'Regras de gravação' });
+    missing.push({ label: 'campanha/regras de gravação', href: '#connectors/discord', linkText: 'Conectores / Discord' });
   }
   return missing;
 }
@@ -371,7 +356,31 @@ async function toggleAccountPro(account, button) {
 }
 
 async function refresh() {
-  const state = await api('status');
+  const request = ++statusRequest;
+  const feedback = element('discord-bots-status');
+  feedback.textContent = currentState ? 'Atualizando conexões…' : 'Carregando bots do Discord…';
+  let state;
+  try {
+    state = await api('status');
+  } catch (error) {
+    if (request === statusRequest) {
+      feedback.textContent = currentState
+        ? 'Não foi possível atualizar as conexões. Exibindo os últimos dados carregados.'
+        : 'Não foi possível carregar os bots do Discord.';
+      element('refresh-discord-bots').textContent = 'Tentar novamente';
+    }
+    throw error;
+  }
+  if (request !== statusRequest) return;
+  feedback.textContent = '';
+  element('refresh-discord-bots').textContent = 'Atualizar conexões';
+  for (const bot of state.discordBots ?? []) {
+    const saved = savedDriveFolders.get(bot.slot);
+    if (saved && request <= saved.lastPendingStatus) Object.assign(bot, saved.destination);
+  }
+  for (const [slot, saved] of savedDriveFolders) {
+    if (request > saved.lastPendingStatus) savedDriveFolders.delete(slot);
+  }
   currentState = state;
   const adminAccess = resolveAdminAccess(state);
   element('panel').hidden = false;
@@ -395,41 +404,10 @@ async function refresh() {
     picture.hidden = true;
     element('account-initial').hidden = false;
   }
-  element('connections').textContent = 'Discord: ' + (state.discordConnected ? 'conectado' :
-    state.discordError || (state.discordConfigured ? 'conectando' : 'aguardando token')) +
-    ' · Google Drive: ' + (state.driveConnected ? 'autorizado' : 'aguardando autorização');
+  element('discord-shared-review').hidden = state.sharedDiscordLinkInReview !== true;
   renderDiscordBots(state.discordBots ?? []);
-  element('folder').hidden = !state.folderId;
-  if (state.folderId) element('folder').href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(state.folderId);
-  selectedDriveAccount = state.recordingDriveAccount || 'server-google-primary';
-  currentRecordingFolder = state.folderId;
-  destinationRequest++;
-  destinationLabel = state.folderId ?
-    (state.folderName || 'Pasta de gravações já configurada') : 'Nenhuma pasta selecionada.';
-  element('recording-destination').textContent = destinationLabel;
-  if (!location.hash || location.hash === '#recordings') void showRecordingPath();
-  if (!rulesDirty() && !savingRules) {
-    savedRules = JSON.stringify(state.rules, null, 2);
-    element('rules').value = savedRules;
-  }
-  updateRulesButton();
-  element('recordings').replaceChildren(...state.recordings.map((item) => {
-    const li = document.createElement('li');
-    li.textContent = item.name + ' · ' + item.state + (item.error ? ' · ' + item.error : '') +
-      (item.note ? ' · ' + item.note : '');
-    if (item.state === 'recording') {
-      const stop = document.createElement('button');
-      stop.textContent = 'Encerrar gravação';
-      stop.onclick = async () => {
-        stop.disabled = true;
-        try { await api('recordings/stop', { channelId: item.channelId }); await refresh(); }
-        catch (error) { say(error.message); stop.disabled = false; }
-      };
-      li.append(' ', stop);
-    }
-    return li;
-  }));
   const list = await api('devices');
+  if (request !== statusRequest) return;
   element('devices').replaceChildren(...list.map((device) => {
     const li = document.createElement('li');
     li.textContent = device.name + (device.online ? ' · online' : ' · offline');
@@ -445,22 +423,6 @@ async function refresh() {
   }));
 }
 
-element('rules').oninput = updateRulesButton;
-on('example', () => {
-  element('rules').value = JSON.stringify([{
-    guildId: '', channelId: '', noticeChannelId: '', minPeople: 2, triggerUsers: [], emptySeconds: 30,
-  }], null, 2);
-  updateRulesButton();
-});
-on('save-discord', async () => {
-  const token = botSecrets.discord.edited();
-  if (!token) throw new Error('Informe um novo token do Discord.');
-  await api('discord', { token });
-  element('discord').value = '';
-  await refreshConnectors();
-  say('Bot salvo.');
-  await refresh();
-});
 function discordElement(tag, text) {
   const node = document.createElement(tag);
   if (text) node.textContent = text;
@@ -473,36 +435,294 @@ function discordField(label, field) {
   return wrapper;
 }
 
-function discordButton(label, action, update = true) {
+function wireDiscordAction(button, action, { pending, success, failure, reload = true, confirm }) {
+  let running = false;
+  button.onclick = async () => {
+    if (running || button.disabled) return;
+    running = true;
+    try {
+      if (confirm && !await confirm()) return;
+      button.disabled = true;
+      say(pending);
+      if (!await action()) {
+        say('');
+        return;
+      }
+      say(success);
+      if (reload) await refresh().catch(() => {});
+    } catch {
+      say(failure);
+    } finally {
+      running = false;
+      button.disabled = false;
+      if (confirm && discordIsActive() && !element('panel').hidden && document.activeElement === document.body) {
+        const listControl = discordCards.size ? 'refresh-discord-bots' : 'add-discord-bot';
+        (button.isConnected ? button : element(listControl)).focus();
+      }
+    }
+  };
+}
+
+function discordButton(label, action, options) {
   const button = discordElement('button', label);
   button.type = 'button';
-  button.onclick = async () => {
-    button.disabled = true;
-    say('');
-    try {
-      const result = await action();
-      if (!result) return;
-      if (update) await refresh();
-      say(update ? 'Configuração salva.' : 'O Discord confirmou o envio da mensagem.');
-    } catch (error) { say(error.message); }
-    finally { button.disabled = false; }
-  };
+  wireDiscordAction(button, action, options);
   return button;
 }
 
+function confirmDiscordAction(title, text, action) {
+  const dialog = element('discord-confirm');
+  dialog.returnValue = '';
+  element('discord-confirm-title').textContent = title;
+  element('discord-confirm-text').textContent = text;
+  element('discord-confirm-action').textContent = action;
+  return new Promise((resolve) => {
+    dialog.onclose = () => resolve(dialog.returnValue === 'confirm');
+    dialog.showModal();
+  });
+}
+
+let discordViewVersion = 0;
+let activeConnector = 'google';
+let discordCards = new Map();
+const discordIsActive = () => currentPage() === 'connectors' && activeConnector === 'discord';
+
+function googleAccounts(state) {
+  return [...(state?.primaryGoogle ? [state.primaryGoogle] : []), ...(state?.google || [])];
+}
+
+function updateDriveAccount(bot, label) {
+  const identity = bot.recordingDriveAccount || (bot.folderId ? 'server-google-primary' : '');
+  const account = googleAccounts(connectorState).find((item) => item.id === identity);
+  label.textContent = 'Conta Google: ' + (account?.email || account?.label || identity || 'Nenhuma conta selecionada.');
+}
+
+function updateDriveLink(link, id) {
+  link.hidden = !id;
+  if (id) link.href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(id);
+  else link.removeAttribute('href');
+}
+
+function showDiscordFolderPaths() {
+  discordViewVersion++;
+  for (const card of discordCards.values()) void showDiscordFolderPath(card);
+}
+
+async function showDiscordFolderPath(card) {
+  const { bot, folder } = card;
+  if (!bot.folderId || !discordIsActive()) return;
+  const version = discordViewVersion;
+  const request = ++card.folderRequest;
+  const fallback = 'Pasta: ' + (bot.folderName || bot.folderId);
+  const isCurrent = () => version === discordViewVersion && request === card.folderRequest && discordIsActive();
+  folder.textContent = fallback;
+  try {
+    const result = await api('recording-folder?' + new URLSearchParams({ slot: bot.slot }));
+    if (isCurrent() && result.id === bot.folderId && result.path?.length) {
+      folder.textContent = 'Pasta: ' + result.path.join(' / ');
+    }
+  } catch {
+    if (isCurrent()) folder.textContent = fallback + ' · caminho indisponível';
+  }
+}
+
+function recordingStatus(item) {
+  if (item.state === 'recording') return 'Gravação em andamento';
+  if (item.lastError || item.error || item.processing?.status === 'failed' || item.publication?.status === 'failed') {
+    return 'Falha no envio ou processamento';
+  }
+  if (item.processing?.status === 'processing' || item.publication?.status === 'publishing') return 'Processando';
+  if (item.state === 'empty' || item.processing?.status === 'skipped') return 'Sem áudio para processar';
+  return item.state === 'queued' && item.processingMode !== 'server' ? 'Aguardando envio' : 'Aguardando processamento';
+}
+
+function renderBotRecordings(bot, list) {
+  list.append(discordElement('h4', 'Gravações não processadas'));
+  const pending = (currentState.recordings ?? []).filter((item) =>
+    (item.botSlot || 'primary') === bot.slot && item.publication?.status !== 'published');
+  if (!pending.length) {
+    list.append(discordElement('p', 'Nenhuma gravação pendente para este bot.'));
+    return;
+  }
+  const recordings = discordElement('ul');
+  for (const item of pending) {
+    const row = discordElement('li');
+    row.append(discordElement('strong', item.name || item.id || 'Gravação'), discordElement('p', recordingStatus(item)));
+    if (item.channelId) row.append(discordElement('p', 'Canal: ' + (item.channelName || item.channelId)));
+    if (item.startedAt && Number.isFinite(Date.parse(item.startedAt))) {
+      const time = discordElement('time', new Date(item.startedAt).toLocaleString('pt-BR'));
+      time.dateTime = item.startedAt;
+      const started = discordElement('p', 'Início: ');
+      started.append(time);
+      row.append(started);
+    }
+    const error = item.lastError || item.error || item.processing?.error;
+    if (error) row.append(discordElement('p', 'Falha: ' + error));
+    if (item.note) row.append(discordElement('p', item.note));
+    if (item.state === 'recording') row.append(discordButton('Encerrar gravação',
+      () => api('recordings/stop', { channelId: item.channelId }), {
+        pending: 'Encerrando gravação…', success: 'Gravação encerrada.',
+        failure: 'Não foi possível encerrar a gravação. Tente novamente.',
+      }));
+    recordings.append(row);
+  }
+  list.append(recordings);
+}
+
+function renderGuild(bot, guild, previousDetails) {
+  const group = discordElement('details');
+  group.className = 'discord-guild';
+  const title = guild.name === guild.id ? guild.id : guild.name + ' · ' + guild.id;
+  group.open = previousDetails?.open ?? false;
+  const savedRules = guild.rules ?? [];
+  const summary = discordElement('summary', title);
+  if (guild.ownLink) summary.append(discordElement('span', savedRules.length === 1 ? '1 regra' : savedRules.length + ' regras'));
+  group.append(summary);
+  if (!guild.ownLink) {
+    group.append(discordElement('p', guild.linked
+      ? 'Vinculado a outra conta PIA. Este servidor não pode ser editado por esta conta.'
+      : 'Execute /bless usando este bot para vincular o servidor.'));
+    return group;
+  }
+
+  if (!guild.present) group.append(discordElement('p', bot.connected
+    ? 'O bot não aparece neste servidor no Discord.' : 'Aguardando conexão para verificar este servidor.'));
+  const channel = discordElement('input');
+  channel.inputMode = 'numeric';
+  channel.value = guild.defaultChannelId || '';
+  channel.readOnly = !guild.present;
+  const config = { slot: bot.slot, guildId: guild.id };
+  group.append(discordField('ID do canal padrão', channel), discordElement('p', 'Informe o ID do canal de texto deste servidor.'));
+  if (guild.present) group.append(discordButton('Salvar canal',
+    () => api('discord/guild', { ...config, defaultChannelId: channel.value.trim() }), {
+      pending: 'Salvando canal…', success: 'Canal salvo.',
+      failure: 'Não foi possível salvar o canal. Confira o ID e tente novamente.',
+    }));
+  if (guild.present && guild.defaultChannelId) group.append(discordButton('Enviar mensagem de teste', () => {
+    if (window.confirm('Enviar uma mensagem de teste pelo bot ' + bot.name + '?')) return api('discord/guild/test', config);
+  }, {
+    pending: 'Enviando mensagem de teste…', success: 'Mensagem de teste enviada.',
+    failure: 'Não foi possível enviar a mensagem de teste. Confira o canal e as permissões do bot.',
+    reload: false,
+  }));
+
+  group.append(discordElement('h5', 'Regras de gravação'));
+  if (savedRules.length) {
+    const ruleList = discordElement('ul');
+    for (const rule of savedRules) {
+      const start = 'Mínimo de participantes humanos: ' + rule.minPeople;
+      const users = rule.triggerUsers?.length ? ' · Usuários: ' + rule.triggerUsers.join(', ') : '';
+      const roles = rule.triggerRoles?.length ? ' · Cargos: ' + rule.triggerRoles.join(', ') : '';
+      const end = 'Sala vazia por ' + (rule.emptySeconds ?? 30) + ' s, só um participante por 2 min ou 10 min de silêncio.';
+      const item = discordElement('li', 'Sala ' + rule.channelId + ' · Avisos no canal ' + rule.noticeChannelId);
+      item.append(discordElement('p', start + users + roles), discordElement('p', end));
+      ruleList.append(item);
+    }
+    group.append(ruleList);
+  } else group.append(discordElement('p', 'Nenhuma regra de gravação configurada para este servidor.'));
+
+  const rules = discordElement('textarea');
+  rules.rows = 8;
+  rules.spellcheck = false;
+  const savedJson = JSON.stringify(savedRules, null, 2);
+  rules.value = savedJson;
+  rules.readOnly = !guild.present;
+  const error = discordElement('p');
+  error.className = 'field-error';
+  error.id = 'discord-rules-error-' + bot.slot + '-' + guild.id;
+  error.setAttribute('role', 'status');
+  rules.setAttribute('aria-describedby', error.id);
+  const showError = (message) => {
+    error.textContent = message;
+    rules.setAttribute('aria-invalid', String(Boolean(message)));
+  };
+  rules.addEventListener('input', () => showError(''));
+  group.append(discordElement('p', 'A gravação começa ao atingir o mínimo de pessoas. Se houver usuários ou cargos gatilho, pelo menos uma pessoa humana correspondente também precisa estar na sala. Bots não são contados.'),
+    discordField('Regras de gravação em JSON', rules), error);
+  if (guild.present) {
+    const example = discordElement('button', 'Inserir exemplo');
+    example.type = 'button';
+    example.onclick = async () => {
+      if (rules.value !== savedJson && !await confirmDiscordAction('Substituir conteúdo?',
+        'O exemplo substituirá o conteúdo editado.', 'Substituir conteúdo')) return;
+      rules.value = JSON.stringify([{
+        guildId: guild.id, channelId: '', noticeChannelId: channel.value.trim(),
+        minPeople: 2, triggerUsers: [], triggerRoles: [], emptySeconds: 30,
+      }], null, 2);
+      showError('');
+      say('Exemplo inserido. Preencha o JSON com IDs válidos antes de salvar.');
+      rules.focus();
+    };
+    group.append(example, discordButton('Salvar regras', async () => {
+      showError('');
+      try {
+        const values = parseGuildRules(rules.value, guild.id);
+        return await api('discord/guild', { ...config, rules: values });
+      } catch (failure) {
+        if (failure.status && failure.status !== 400) throw failure;
+        showError(failure.status ? 'Não foi possível salvar as regras. Confira os campos e tente novamente.' : failure.message);
+        rules.focus();
+        return null;
+      }
+    }, {
+      pending: 'Salvando regras de gravação…', success: 'Regras de gravação salvas.',
+      failure: 'Não foi possível salvar as regras. Confira os campos e tente novamente.',
+    }));
+  }
+  return group;
+}
+
+function parseGuildRules(value, guildId) {
+  let rules;
+  try { rules = JSON.parse(value); }
+  catch { throw new Error('Corrija o JSON das regras de gravação.'); }
+  if (!Array.isArray(rules) || rules.length > 40) throw new Error('Informe até 40 regras em uma lista JSON.');
+  const snowflake = (id) => typeof id === 'string' && /^[0-9]{17,20}$/.test(id);
+  const channels = new Set();
+  for (const rule of rules) {
+    if (rule?.guildId !== guildId || !snowflake(rule.channelId) || !snowflake(rule.noticeChannelId)) {
+      throw new Error('Informe IDs válidos e sem duplicatas.');
+    }
+    for (const ids of [rule.triggerUsers ?? [], rule.triggerRoles ?? []]) {
+      if (!Array.isArray(ids) || ids.length > 99 || !ids.every(snowflake) || new Set(ids).size !== ids.length) {
+        throw new Error('Informe IDs válidos e sem duplicatas.');
+      }
+    }
+    if (!Number.isInteger(rule.minPeople) || rule.minPeople < 1 || rule.minPeople > 99) {
+      throw new Error('O mínimo deve ser de 1 a 99 pessoas.');
+    }
+    const emptySeconds = rule.emptySeconds ?? 30;
+    if (!Number.isInteger(emptySeconds) || emptySeconds < 5 || emptySeconds > 1800) {
+      throw new Error('O tempo de sala vazia deve ser de 5 a 1800 segundos.');
+    }
+    if (channels.has(rule.channelId)) throw new Error('Configure apenas uma regra por sala.');
+    channels.add(rule.channelId);
+  }
+  return rules.map((rule) => ({ ...rule, triggerUsers: rule.triggerUsers ?? [], triggerRoles: rule.triggerRoles ?? [], emptySeconds: rule.emptySeconds ?? 30 }));
+}
+
 function renderDiscordBots(bots) {
-  const ruleEditors = [];
+  const previous = discordCards;
+  for (const { secret } of previous.values()) secret.hide();
+  discordCards = new Map();
   const cards = bots.map((bot) => {
     const card = discordElement('fieldset');
-    card.append(discordElement('legend', bot.name));
-    card.append(discordElement('p', bot.connected ? 'Conectado ao Discord' : 'Aguardando conexão com o Discord'));
-    if (bot.error) card.append(discordElement('p', bot.error));
+    card.className = 'discord-bot';
+    const columns = discordElement('div');
+    columns.className = 'discord-bot-columns';
+    const settings = discordElement('div');
+    const servers = discordElement('div');
+    card.append(discordElement('legend', bot.name), columns);
+    columns.append(settings, servers);
+    const status = bot.error ? 'Erro de conexão' : bot.connected ? 'Conectado ao Discord' : 'Aguardando conexão com o Discord';
+    settings.append(discordElement('p', status));
+    if (bot.error) settings.append(discordElement('p', bot.error), discordRefreshButton());
     if (bot.inviteUrl) {
       const invite = discordElement('a', 'Adicionar a um servidor no Discord');
       invite.href = bot.inviteUrl;
       invite.target = '_blank';
       invite.rel = 'noopener';
-      card.append(invite);
+      settings.append(invite);
     }
 
     const name = discordElement('input');
@@ -511,86 +731,135 @@ function renderDiscordBots(bots) {
     const token = discordElement('input');
     token.type = 'password';
     token.autocomplete = 'new-password';
-    card.append(discordField('Nome', name), discordField('Novo token', token),
-      discordButton('Salvar bot', () => api('discord', { slot: bot.slot, name: name.value, token: token.value })));
-    if (bot.slot !== 'primary') card.append(discordButton('Remover bot', () => {
-      if (window.confirm('Remover ' + bot.name + ' e seus vínculos na PIA Server?'))
-        return api('discord', { slot: bot.slot, remove: true });
-    }));
+    const toggle = discordElement('button');
+    toggle.type = 'button';
+    toggle.append(element('icon-eye-template').content.cloneNode(true));
+    const tokenStatus = discordElement('p');
+    tokenStatus.className = 'secret-feedback';
+    tokenStatus.setAttribute('role', 'status');
+    const secret = secretField(token, toggle, 'token do bot', async () =>
+      (await api('connectors/bot-credential', { provider: 'discord', slot: bot.slot })).token,
+    { isActive: discordIsActive, status: tokenStatus });
+    secret.configured(true);
+    const tokenField = discordElement('div');
+    tokenField.className = 'secret-field';
+    tokenField.append(discordField('Token do bot', token), toggle);
+    settings.append(discordField('Nome', name), tokenField, tokenStatus,
+      discordButton('Salvar bot', async () => {
+        const result = await api('discord', { slot: bot.slot, name: name.value.trim(), token: secret.edited().trim() });
+        secret.reset();
+        secret.configured(true);
+        return result;
+      }, {
+        pending: 'Salvando bot…', success: 'Bot salvo.',
+        failure: 'Não foi possível salvar o bot. Confira os dados e tente novamente.',
+      }),
+      discordButton('Remover bot', () => api('discord', { slot: bot.slot, remove: true }), {
+        pending: 'Removendo bot…', success: 'Bot removido.',
+        failure: 'Não foi possível remover o bot. Tente novamente.',
+        confirm: () => confirmDiscordAction('Remover ' + bot.name + '?', 'As configurações deste bot serão removidas.', 'Remover bot'),
+      }));
+    settings.append(discordElement('p', 'Para vincular um servidor a este bot, use /bless no Discord.'));
 
-    if (bot.connected && !bot.guilds.some((guild) => guild.present)) card.append(discordElement('p', 'Este bot ainda não está em nenhum servidor.'));
-    for (const guild of bot.guilds) {
-      const group = discordElement('fieldset');
-      group.append(discordElement('legend', guild.name + ' · ' + guild.id));
-      const status = guild.ownLink ? 'Vinculado a esta conta PIA' :
-        guild.linked ? 'Vinculado a outra conta PIA' : 'Execute /bless usando este bot para vincular o servidor.';
-      group.append(discordElement('p', status));
-      if (!guild.present) group.append(discordElement('p', bot.connected ?
-        'O bot não aparece neste servidor no Discord.' : 'Aguardando conexão para verificar este servidor.'));
-      if (guild.ownLink) {
-        const channel = discordElement('input');
-        channel.inputMode = 'numeric';
-        channel.value = guild.defaultChannelId || '';
-        const config = { slot: bot.slot, guildId: guild.id };
-        channel.readOnly = !guild.present;
-        group.append(discordField('ID do canal padrão', channel));
-        if (guild.present) group.append(discordButton('Salvar canal',
-          () => api('discord/guild', { ...config, defaultChannelId: channel.value.trim() })));
-        if (guild.present && guild.defaultChannelId) group.append(discordButton('Enviar mensagem de teste', () => {
-          if (window.confirm('Enviar uma mensagem de teste pelo bot ' + bot.name + '?'))
-            return api('discord/guild/test', config);
-        }, false));
-        if (guild.rules) {
-          const editor = discordElement('fieldset');
-          editor.append(discordElement('legend', bot.name + ' · ' + guild.name));
-          const rules = discordElement('textarea');
-          rules.rows = 8;
-          rules.spellcheck = false;
-          rules.value = JSON.stringify(guild.rules, null, 2);
-          rules.readOnly = !guild.present;
-          editor.append(discordField('Regras de gravação em JSON', rules));
-          if (guild.present) editor.append(discordButton('Inserir exemplo', () => {
-              rules.value = JSON.stringify([{
-                guildId: guild.id, channelId: '', noticeChannelId: guild.defaultChannelId || '',
-                minPeople: 2, triggerUsers: [], emptySeconds: 30,
-              }], null, 2);
-            }),
-            discordButton('Salvar regras', () => api('discord/guild', { ...config, rules: JSON.parse(rules.value) })));
-          ruleEditors.push(editor);
-        }
-      }
-      card.append(group);
+    const account = discordElement('p');
+    updateDriveAccount(bot, account);
+    const folder = discordElement('p', bot.folderId ? 'Pasta: ' + (bot.folderName || bot.folderId) : 'Nenhuma pasta selecionada.');
+    const chooseFolder = discordElement('button', 'Escolher pasta de gravações');
+    chooseFolder.type = 'button';
+    chooseFolder.onclick = () => openDrivePicker(bot);
+    const link = discordElement('a', 'Abrir pasta de gravações');
+    link.target = '_blank';
+    link.rel = 'noopener';
+    updateDriveLink(link, bot.folderId);
+    settings.append(discordElement('h4', 'Pasta de gravações'), account, folder, chooseFolder, link);
+    renderBotRecordings(bot, settings);
+
+    servers.append(discordElement('h4', 'Servidores vinculados'));
+    if (bot.reviewPending === true) {
+      const review = discordElement('p');
+      review.id = 'discord-link-review-' + bot.slot;
+      review.className = 'status-warning';
+      review.setAttribute('role', 'note');
+      review.append(discordElement('strong', 'Vínculo antigo inativo, aguardando revisão.'),
+        ' Para recuperar o canal, os cargos e as regras, execute um novo ', discordElement('code', '/bless'),
+        ' no mesmo servidor com o bot escolhido e confirme na conta PIA originalmente vinculada.');
+      card.setAttribute('aria-describedby', review.id);
+      servers.append(review);
     }
+    const guilds = new Map();
+    if (!bot.guilds?.length) servers.append(discordElement('p', 'Nenhum servidor vinculado a este bot. Use /bless no servidor do Discord.'));
+    for (const guild of bot.guilds ?? []) {
+      const group = renderGuild(bot, guild, previous.get(bot.slot)?.guilds.get(guild.id));
+      guilds.set(guild.id, group);
+      servers.append(group);
+    }
+    discordCards.set(bot.slot, { bot, account, folder, link, guilds, secret, folderRequest: 0 });
     return card;
   });
-  element('discord-bots').replaceChildren(...cards);
-  element('discord-bot-rules').replaceChildren(...ruleEditors);
+  element('discord-bots').replaceChildren(...(cards.length ? cards : [discordElement('p', 'Nenhum bot cadastrado. Adicione um bot para começar.')]));
+  if (discordIsActive()) showDiscordFolderPaths();
 }
 
-on('refresh-discord-bots', refresh);
-on('add-discord-bot', async () => {
+async function refreshDiscordConnections(event) {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try { await refresh(); }
+  catch { /* O estado da lista é exibido por refresh. */ }
+  finally { button.disabled = false; }
+}
+
+function discordRefreshButton() {
+  const button = discordElement('button', 'Atualizar conexões');
+  button.type = 'button';
+  button.onclick = refreshDiscordConnections;
+  return button;
+}
+
+element('refresh-discord-bots').onclick = refreshDiscordConnections;
+wireDiscordAction(element('add-discord-bot'), async () => {
   await api('discord', { slot: 'new', name: input('discord-new-name'), token: input('discord-new-token') });
   element('discord-new-name').value = '';
-  element('discord-new-token').value = '';
-  await refresh();
-  say('Bot salvo.');
+  newDiscordSecret.reset();
+  return true;
+}, {
+  pending: 'Adicionando bot…', success: 'Bot adicionado.',
+  failure: 'Não foi possível adicionar o bot. Confira os dados e tente novamente.',
 });
+let activeDriveBot = null;
 let drivePath = [];
 let drivePage = null;
 let driveRequest = 0;
+const savingDriveSlots = new Set();
 const drivePicker = element('drive-picker');
 const rootFolder = { id: 'root', name: 'Meu Drive' };
 
+function setDriveFolderActions(page) {
+  element('drive-select').disabled = !page?.current.writable;
+  element('drive-create').disabled = !(page?.current.writable || page?.current.canCreate);
+  element('drive-more').hidden = !page?.cursor;
+}
+
+function closeDrivePicker() {
+  activeDriveBot = null;
+  driveRequest++;
+  drivePage = null;
+  if (drivePicker.open) drivePicker.close();
+}
+
+function driveRequestIsCurrent(version) {
+  return version === driveRequest && activeDriveBot && drivePicker.open && discordIsActive();
+}
+
 async function showDriveFolders(path, cursor) {
+  if (!activeDriveBot || !drivePicker.open || savingDriveSlots.has(activeDriveBot.slot) || !discordIsActive()) return;
   const version = ++driveRequest;
   const feedback = element('drive-picker-feedback');
   const list = element('drive-folders');
   const identity = element('drive-account').value;
+  const previousPage = drivePage;
   drivePath = path;
   drivePage = null;
-  element('drive-select').disabled = true;
-  element('drive-create').disabled = true;
-  element('drive-more').hidden = true;
+  setDriveFolderActions(null);
   if (!cursor) list.replaceChildren();
   element('drive-path').replaceChildren(...path.map((folder, index) => {
     const button = document.createElement('button');
@@ -598,10 +867,10 @@ async function showDriveFolders(path, cursor) {
     button.onclick = () => showDriveFolders(path.slice(0, index + 1));
     return button;
   }));
-  feedback.textContent = 'Carregando pastas…';
+  feedback.textContent = 'Carregando contas e pastas…';
   try {
     const result = await api('recording-folders', { identity, folder: path.at(-1).id, cursor });
-    if (version !== driveRequest || !drivePicker.open) return;
+    if (!driveRequestIsCurrent(version)) return;
     drivePage = result;
     for (const folder of result.folders) {
       const item = document.createElement('li');
@@ -611,46 +880,107 @@ async function showDriveFolders(path, cursor) {
       item.append(button);
       list.append(item);
     }
-    element('drive-select').disabled = !result.current.writable;
-    element('drive-create').disabled = !(result.current.writable || result.current.canCreate);
-    element('drive-more').hidden = !result.cursor;
-    feedback.textContent = !list.children.length ? 'Nenhuma subpasta disponível nesta conta.' : '';
-  } catch (error) {
-    if (version === driveRequest) feedback.textContent = error.message;
+    setDriveFolderActions(result);
+    feedback.textContent = !list.children.length ? 'Nenhuma pasta encontrada.' : '';
+  } catch {
+    if (!driveRequestIsCurrent(version)) return;
+    if (cursor) drivePage = previousPage;
+    setDriveFolderActions(drivePage);
+    feedback.textContent = 'Não foi possível carregar as pastas. Tente novamente.';
   }
 }
 
-on('drive', async () => {
-  const state = await api('connectors');
-  const accounts = [...(state.primaryGoogle ? [state.primaryGoogle] : []), ...state.google];
-  if (!accounts.length) throw new Error('Autorize uma conta em Conectores / Google.');
+async function openDrivePicker(bot) {
+  if (!discordIsActive()) return;
+  if (savingDriveSlots.has(bot.slot)) {
+    say('Salvando pasta de gravações…');
+    return;
+  }
+  activeDriveBot = bot;
+  const version = ++driveRequest;
   const select = element('drive-account');
+  const feedback = element('drive-picker-feedback');
+  drivePage = null;
+  setDriveFolderActions(null);
+  element('drive-picker-title').textContent = 'Escolher pasta de gravações — ' + bot.name;
+  element('drive-path').replaceChildren();
+  element('drive-folders').replaceChildren();
+  element('drive-new-folder').value = '';
+  select.replaceChildren();
+  select.disabled = true;
+  feedback.textContent = 'Carregando contas e pastas…';
+  if (!drivePicker.open) drivePicker.showModal();
+  let accounts;
+  try {
+    accounts = googleAccounts(await api('connectors'));
+  } catch {
+    if (driveRequestIsCurrent(version)) feedback.textContent = 'Não foi possível carregar as pastas. Tente novamente.';
+    return;
+  }
+  if (!driveRequestIsCurrent(version)) return;
+  if (!accounts.length) {
+    feedback.textContent = 'Nenhuma conta Google autorizada. Conecte uma conta em Conectores / Google.';
+    return;
+  }
   select.replaceChildren(...accounts.map((account) =>
     new Option(account.email || account.label || account.id, account.id)));
-  if (accounts.some((account) => account.id === selectedDriveAccount)) select.value = selectedDriveAccount;
-  element('drive-new-folder').value = '';
-  drivePicker.showModal();
+  const preferred = bot.recordingDriveAccount || 'server-google-primary';
+  select.value = accounts.some((account) => account.id === preferred) ? preferred : accounts[0].id;
+  select.disabled = false;
   await showDriveFolders([rootFolder]);
-});
+}
 element('drive-account').onchange = () => showDriveFolders([rootFolder]);
-element('drive-close').onclick = () => drivePicker.close();
-element('drive-google-settings').onclick = () => drivePicker.close();
-element('drive-more').onclick = () => showDriveFolders(drivePath, drivePage?.cursor);
+element('drive-close').onclick = closeDrivePicker;
+element('drive-google-settings').onclick = () => {
+  closeDrivePicker();
+  selectConnector('google');
+};
+drivePicker.oncancel = (event) => {
+  event.preventDefault();
+  closeDrivePicker();
+};
+element('drive-more').onclick = () => {
+  if (drivePage?.cursor) return showDriveFolders(drivePath, drivePage.cursor);
+};
 async function saveDriveFolder(name) {
+  if (!activeDriveBot || !drivePicker.open || savingDriveSlots.has(activeDriveBot.slot) || !discordIsActive()) return;
   const current = drivePage?.current;
   if (!(current?.writable || (name && current?.canCreate))) return;
-  element('drive-select').disabled = true;
-  element('drive-create').disabled = true;
+  const version = driveRequest;
+  const slot = activeDriveBot.slot;
+  const select = element('drive-account');
+  const identity = select.value;
+  const feedback = element('drive-picker-feedback');
+  savingDriveSlots.add(slot);
+  select.disabled = true;
+  setDriveFolderActions(null);
+  feedback.textContent = 'Salvando pasta de gravações…';
+  let result;
   try {
-    await api('recording-folder', { identity: element('drive-account').value, folder: current.id, name });
-    drivePicker.close();
-    await refresh();
-    say('Pasta das novas gravações salva.');
-  } catch (error) {
-    element('drive-picker-feedback').textContent = error.message;
+    result = await api('recording-folder', { slot, identity, folder: current.id, name });
+  } catch {
+    if (driveRequestIsCurrent(version)) {
+      select.disabled = false;
+      setDriveFolderActions(drivePage);
+      feedback.textContent = 'Não foi possível salvar a pasta de gravações. Tente novamente.';
+    }
+    return;
   } finally {
-    element('drive-select').disabled = !drivePage?.current.writable;
-    element('drive-create').disabled = !(drivePage?.current.writable || drivePage?.current.canCreate);
+    savingDriveSlots.delete(slot);
+  }
+  const destination = { folderId: result.id, folderName: result.name, recordingDriveAccount: result.driveAccount || identity };
+  savedDriveFolders.set(slot, { lastPendingStatus: statusRequest, destination });
+  const card = discordCards.get(slot);
+  if (card) {
+    Object.assign(card.bot, destination);
+    updateDriveAccount(card.bot, card.account);
+    updateDriveLink(card.link, result.id);
+    card.folder.textContent = 'Pasta: ' + (result.name || result.id);
+    void showDiscordFolderPath(card);
+  }
+  if (driveRequestIsCurrent(version)) {
+    closeDrivePicker();
+    say('Pasta de gravações atualizada.');
   }
 }
 element('drive-select').onclick = () => saveDriveFolder();
@@ -660,27 +990,13 @@ element('drive-create').onclick = () => {
     element('drive-picker-feedback').textContent = 'Informe o nome da nova pasta.';
     return;
   }
-  void saveDriveFolder(name);
+  return saveDriveFolder(name);
 };
 
-element('save-rules').onclick = async () => {
-  if (savingRules || !rulesDirty()) return;
-  savingRules = true;
-  const draft = element('rules').value;
-  updateRulesButton();
-  try {
-    const result = await api('rules', { rules: JSON.parse(draft) });
-    savedRules = JSON.stringify(result.rules, null, 2);
-    if (element('rules').value === draft) element('rules').value = savedRules;
-    say('Regras salvas.');
-  } catch (error) { say(error.message); }
-  finally { savingRules = false; updateRulesButton(); }
-};
 on('prepare-device-drive', async () => {
   await api('drive/folder', {});
   say('Pasta para arquivos dos computadores preparada.');
 });
-on('refresh', refresh);
 element('mcp-expiration').onchange = (event) => {
   element('mcp-custom-expiration').hidden = event.target.value !== 'custom';
 };
@@ -841,7 +1157,13 @@ element('processing-mode-server').onchange = () => {
 element('save-processing-mode').onclick = () => { void saveProcessingMode(); };
 
 function initUi() {
-  refresh().then(navigate).catch(async () => {
+  refresh().then(navigate).catch(async (error) => {
+    if (currentState || (error.status !== 401 && location.hash === '#connectors/discord')) {
+      element('panel').hidden = false;
+      element('login').hidden = true;
+      navigate();
+      return;
+    }
     element('login').hidden = false;
     const health = await fetch('/health').then((r) => r.json()).catch(() => null);
     if (!health?.googleLogin) say('O login Google aguarda a configuração do servidor.');
@@ -853,7 +1175,6 @@ function initUi() {
     element('secretary-error').textContent = settings.last_error || '';
   }).catch(() => {});
 }
-if (!globalThis.__PIA_UI_TEST__) initUi();
 on('secretary-save', async () => {
   await api('secretary', { mail: element('gmail-watch').checked,
     calendar: element('calendar-watch').checked, lead_minutes: Number(element('calendar-lead').value) });
@@ -865,11 +1186,11 @@ const input = (id) => element(id).value;
 
 let storageVersion = 0;
 
-function secretField(fieldId, toggleId, label, load) {
-  const field = element(fieldId);
-  const toggle = element(toggleId);
+function secretField(field, toggle, label, load, { showWhenEditing = false, isActive = () => true, status } = {}) {
   let revealed = '';
   let version = 0;
+  let hasSecret = false;
+  let loading = false;
 
   function visibility(visible) {
     const title = (visible ? 'Ocultar ' : 'Mostrar ') + label;
@@ -879,41 +1200,90 @@ function secretField(fieldId, toggleId, label, load) {
     field.type = visible ? 'text' : 'password';
   }
 
+  function setLoading(value) {
+    loading = value;
+    // O botão permanece focável enquanto novas ativações são bloqueadas.
+    if (loading) toggle.setAttribute('aria-disabled', 'true');
+    else toggle.removeAttribute('aria-disabled');
+  }
+
   function hide() {
     version++;
+    setLoading(false);
+    if (status) status.textContent = '';
     if (field.value === revealed) field.value = '';
     revealed = '';
     visibility(false);
   }
 
-  function configured(hasSecret) {
-    field.placeholder = hasSecret ? '********' : '';
-    toggle.hidden = !hasSecret;
+  function updateToggle() {
+    toggle.hidden = Boolean(load && !hasSecret && !(showWhenEditing && field.value));
   }
 
-  on(toggleId, async () => {
-    if (field.type === 'text') return hide();
-    if (!field.value) {
-      const request = version;
-      const secret = await load();
-      if (request !== version || field.value || !secret) return;
-      field.value = revealed = secret;
+  visibility(false);
+  updateToggle();
+
+  toggle.onclick = async () => {
+    if (!isActive() || loading) return;
+    if (field.type === 'text') {
+      hide();
+      updateToggle();
+      return;
     }
-    visibility(true);
+    if (field.value || !load) return visibility(true);
+    if (!hasSecret) return;
+    const request = ++version;
+    setLoading(true);
+    if (status) status.textContent = 'Carregando token…';
+    try {
+      const secret = await load();
+      if (request !== version || !isActive() || field.value) return;
+      if (!secret) {
+        if (status) status.textContent = 'Não foi possível mostrar o token. Tente novamente.';
+        return;
+      }
+      field.value = revealed = secret;
+      visibility(true);
+      if (status) status.textContent = '';
+    } catch (error) {
+      if (request === version && isActive()) {
+        if (status) status.textContent = 'Não foi possível mostrar o token. Tente novamente.';
+        else say(error.message);
+      }
+    } finally {
+      if (request === version) setLoading(false);
+    }
+  };
+  field.addEventListener('input', () => {
+    if (status) status.textContent = '';
+    if (loading) {
+      version++;
+      setLoading(false);
+    }
+    if (!hasSecret && showWhenEditing && !field.value) visibility(false);
+    updateToggle();
   });
 
   return {
-    hide, configured,
-    reset() { hide(); field.value = ''; configured(false); },
+    hide,
+    configured(value) {
+      hasSecret = value;
+      field.placeholder = value ? '********' : '';
+      updateToggle();
+    },
+    reset() { hide(); field.value = ''; this.configured(false); },
     edited() { return field.value === revealed ? '' : field.value; },
   };
 }
 
-const storageSecret = secretField('storage-secret', 'storage-reveal', 'Secret Key', async () =>
+const storageSecret = secretField(element('storage-secret'), element('storage-reveal'), 'Secret Key', async () =>
   (await api('connectors/storage-credential', { id: input('storage-account'), reveal: true })).secretKey);
-const botSecrets = Object.fromEntries([['discord', 'discord'], ['taverns', 'taverns-token']].map(([provider, field]) =>
-  [provider, secretField(field, provider + '-reveal', 'token do bot', async () =>
-    (await api('connectors/bot-credential', { provider })).token)]));
+const tavernsSecret = secretField(element('taverns-token'), element('taverns-reveal'), 'token do bot', async () =>
+  (await api('connectors/bot-credential', { provider: 'taverns' })).token,
+{ showWhenEditing: true, status: element('taverns-token-status'),
+  isActive: () => currentPage() === 'connectors' && activeConnector === 'taverns' });
+const newDiscordSecret = secretField(element('discord-new-token'), element('discord-new-token-reveal'),
+  'token do bot', undefined, { isActive: discordIsActive });
 
 async function storageFields() {
   const version = ++storageVersion;
@@ -990,10 +1360,8 @@ async function refreshConnectors(selectedId = input('storage-account')) {
   tavernsInput.disabled = false;
   tavernsSaveBtn.disabled = false;
   tavernsTestBtn.disabled = false;
-  for (const [provider, control] of Object.entries(botSecrets)) {
-    control.hide();
-    control.configured(connectorState[provider].configured);
-  }
+  tavernsSecret.configured(connectorState.taverns.configured);
+  for (const { bot, account } of discordCards.values()) updateDriveAccount(bot, account);
   for (const provider of ['google', 'microsoft']) {
     const primary = provider === 'google' && connectorState.primaryGoogle;
     const accounts = primary ? [primary, ...connectorState.google] : connectorState[provider];
@@ -1012,7 +1380,6 @@ async function refreshConnectors(selectedId = input('storage-account')) {
   }
   element('microsoft-client').value = connectorState.microsoftClient;
   element('discord-state').textContent = connectorState.discord.configured ? '· configurado' : '';
-  element('discord-channel').value = connectorState.discord.channel;
   element('taverns-state').textContent = connectorState.taverns.configured ? '· configurado' : '';
   const tavernsDestination = connectorState.taverns?.destination || '';
   tavernsInput.value = tavernsDestination;
@@ -1031,6 +1398,7 @@ async function refreshConnectors(selectedId = input('storage-account')) {
 async function removeAccount(provider, id, confirmMessage = 'Remover este conector da sua conta?', successMessage = 'Conector removido.') {
   if (!window.confirm(confirmMessage)) return;
   await api('connectors/remove', { provider, id });
+  if (provider === 'taverns') tavernsSecret.reset();
   await refreshConnectors();
   say(successMessage);
 }
@@ -1048,17 +1416,14 @@ on('microsoft-save', async () => {
   await saveConnector('microsoft', { clientId: input('microsoft-client'), clientSecret: input('microsoft-secret') });
   element('microsoft-secret').value = '';
 });
-on('discord-save-channel', () => saveConnector('discord', { channel: input('discord-channel') }));
-on('discord-link', async () => {
-  await api('connectors/discord-link', {});
-  say('Comando /link habilitado para administradores.');
-});
-on('discord-remove', async () => { await removeAccount('discord'); await refresh(); });
 on('taverns-save', async () => {
-  const token = botSecrets.taverns.edited();
+  const token = tavernsSecret.edited();
   if (!token) throw new Error('Informe um novo token do Taverns.');
-  await saveConnector('taverns', { token });
-  element('taverns-token').value = '';
+  await api('connectors/save', { provider: 'taverns', token });
+  tavernsSecret.reset();
+  tavernsSecret.configured(true);
+  await refreshConnectors();
+  say('Configuração salva.');
 });
 on('taverns-save-destination', async () => {
   const destination = input('taverns-destination').trim();
@@ -1098,12 +1463,10 @@ on('taverns-remove', () =>
     'Remover o bot do Taverns? O token será removido. O destino padrão continuará salvo e reaparecerá quando você reconectar o bot.',
     'Bot do Taverns removido. O destino padrão continua salvo.',
   ));
-for (const [provider, field] of [['discord', 'discord-channel'], ['taverns', 'taverns-destination']]) {
-  on(provider + '-test', async () => {
-    await api('connectors/test', { provider, destination: input(field).trim() });
-    say('Mensagem de teste enviada.');
-  });
-}
+on('taverns-test', async () => {
+  await api('connectors/test', { provider: 'taverns', destination: input('taverns-destination').trim() });
+  say('Mensagem de teste enviada.');
+});
 element('storage-account').onchange = () => storageFields().catch((error) => say(error.message));
 on('storage-save', () => saveConnector('object_storage', {
   id: input('storage-account'), name: input('storage-name'), type: input('storage-type'),
@@ -1133,8 +1496,10 @@ element('account-picture').onerror = () => {
 };
 
 function selectConnector(id) {
-  for (const [provider, control] of Object.entries(botSecrets))
-    if (id !== provider) control.hide();
+  activeConnector = id;
+  if (id !== 'taverns') tavernsSecret.hide();
+  if (id !== 'discord') leaveDiscordConnector();
+  else if (discordIsActive()) showDiscordFolderPaths();
   if (id !== 'storage') storageSecret.hide();
   for (const control of document.querySelectorAll('[data-connector]'))
     control.setAttribute('aria-pressed', String(control.dataset.connector === id));
@@ -1142,11 +1507,20 @@ function selectConnector(id) {
     panel.hidden = panel.dataset.connectorPanel !== id;
 }
 
+function leaveDiscordConnector() {
+  discordViewVersion++;
+  for (const { secret } of discordCards.values()) secret.hide();
+  newDiscordSecret.hide();
+  closeDrivePicker();
+  const confirmation = element('discord-confirm');
+  if (confirmation.open) confirmation.close('cancel');
+}
+
 for (const control of document.querySelectorAll('[data-connector]'))
   control.onclick = () => selectConnector(control.dataset.connector);
 selectConnector('google');
 
-function navigate(event) {
+function navigate() {
   const links = Array.from(document.querySelectorAll('aside a.rail-icon:not([hidden])'));
   const [section, connector] = location.hash.split('/');
   const directAdmin = section === '#admin';
@@ -1169,22 +1543,24 @@ function navigate(event) {
   for (const sectionEl of document.querySelectorAll('[data-page]')) {
     sectionEl.classList.toggle('page-hidden', sectionEl.dataset.page !== page);
   }
-  if (page === 'recordings' && event) void showRecordingPath();
   if (page === 'connectors') {
     const id = connector === 'object_storage' ? 'storage' : connector;
     if (id && Array.from(document.querySelectorAll('[data-connector]')).some((control) => control.dataset.connector === id)) {
       selectConnector(id);
-    }
+    } else selectConnector(activeConnector);
     refreshConnectors().catch((error) => say(error.message));
   }
   else {
     storageVersion++;
     storageSecret.reset();
-    for (const control of Object.values(botSecrets)) control.reset();
+    tavernsSecret.reset();
+    leaveDiscordConnector();
+    newDiscordSecret.reset();
     element('storage-access').value = '';
   }
 }
 window.addEventListener('hashchange', navigate);
+if (!globalThis.__PIA_UI_TEST__) initUi();
 
 export {
   initUi,

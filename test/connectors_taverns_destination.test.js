@@ -46,88 +46,17 @@ function setupStore(t) {
 // BLOCO A — BASELINE (independente de C1; valida regressão Discord e base Taverns)
 // ============================================================================
 
-test('baseline Discord multi-conta: leitura, gravação de canal, teste mockado, remoção, isolamento e rollback', async (t) => {
+test('Discord usa somente bots cadastrados e recusa canal e remoção legados', async (t) => {
   const store = setupStore(t);
-  const acc1 = store.addAccount({
-    id: 1,
-    connectors_initialized: true,
-    discord_token: seal(DISCORD_TOKEN_A),
-    discord_bot_id: 'bot-a',
-  });
-  const acc2 = store.addAccount({
-    id: 2,
-    connectors_initialized: true,
-    discord_token: seal(DISCORD_TOKEN_B),
-    discord_bot_id: 'bot-b',
-  });
-
-  // Estado inicial
-  const initial1 = await publicConnectors(acc1);
-  assert.deepEqual(initial1.discord, { configured: true, channel: '' });
-  assert.doesNotMatch(JSON.stringify(initial1), new RegExp(DISCORD_TOKEN_A));
-
-  // Gravar canal válido na conta 1 e outro canal na conta 2
-  assert.deepEqual(
-    await saveConnector(acc1, { provider: 'discord', channel: DISCORD_CHANNEL_A }),
-    { ok: true },
-  );
-  assert.deepEqual(
-    await saveConnector(acc2, { provider: 'discord', channel: DISCORD_CHANNEL_B }),
-    { ok: true },
-  );
-
-  // Isolamento multi-conta
-  assert.deepEqual((await publicConnectors(acc1)).discord, {
-    configured: true,
-    channel: DISCORD_CHANNEL_A,
-  });
-  assert.deepEqual((await publicConnectors(acc2)).discord, {
-    configured: true,
-    channel: DISCORD_CHANNEL_B,
-  });
-
-  // Validação de canal inválido preserva o canal salvo
-  await assert.rejects(
-    saveConnector(acc1, { provider: 'discord', channel: 'canal-invalido' }),
-    /ID de canal Discord inválido/,
-  );
-  assert.equal((await publicConnectors(acc1)).discord.channel, DISCORD_CHANNEL_A);
-
-  // Teste autenticado com fetch mockado (sem rede real)
-  const calls = mockAuthenticatedFetch(t);
-  const testRes = await testConnector(acc1, {
-    provider: 'discord',
-    destination: DISCORD_CHANNEL_A,
-  });
-  assert.equal(testRes.id, 'msg-mock-001');
-  assert.equal(calls.length, 1);
-  assert.equal(
-    calls[0].url,
-    `https://discord.com/api/v10/channels/${DISCORD_CHANNEL_A}/messages`,
-  );
-  assert.equal(calls[0].headers.Authorization, `Bot ${DISCORD_TOKEN_A}`);
-
-  // Rollback em falha simulada de escrita preserva canal anterior da conta 1 e estado da conta 2
-  store.failNextWrite(new Error('Falha simulada ao gravar Discord'));
-  await assert.rejects(
-    saveConnector(acc1, { provider: 'discord', channel: '555555555555555555' }),
-    /Falha simulada ao gravar Discord/,
-  );
-  assert.equal((await publicConnectors(acc1)).discord.channel, DISCORD_CHANNEL_A);
-  assert.equal((await publicConnectors(acc2)).discord.channel, DISCORD_CHANNEL_B);
-
-  // Remoção do Discord na conta 1 limpa seção Discord e token na conta 1 sem afetar conta 2
-  await removeConnector(acc1, { provider: 'discord' });
-  const reloadedAcc1 = store.getAccount(1);
-  assert.equal(reloadedAcc1.discord_token, null);
-  assert.deepEqual((await publicConnectors(reloadedAcc1)).discord, {
-    configured: false,
-    channel: '',
-  });
-  assert.deepEqual((await publicConnectors(acc2)).discord, {
-    configured: true,
-    channel: DISCORD_CHANNEL_B,
-  });
+  const acc1 = store.addAccount({ id: 1, connectors_initialized: true, discord_token: seal(DISCORD_TOKEN_A) });
+  const acc2 = store.addAccount({ id: 2, connectors_initialized: true });
+  assert.deepEqual((await publicConnectors(acc1)).discord, { configured: false });
+  store.seedBot(1, { slot: 'primary', token: seal(DISCORD_TOKEN_A) });
+  assert.deepEqual((await publicConnectors(acc1)).discord, { configured: true });
+  assert.deepEqual((await publicConnectors(acc2)).discord, { configured: false });
+  await assert.rejects(saveConnector(acc1, { provider: 'discord', channel: DISCORD_CHANNEL_A }), /bless/);
+  await assert.rejects(removeConnector(acc1, { provider: 'discord' }), /cadastro Discord/);
+  assert.equal(JSON.stringify(await publicConnectors(acc1)).includes(DISCORD_TOKEN_A), false);
 });
 
 test('baseline Taverns: splitProfile importa TAVERNS_DESTINATION legado e preserva campanhas do desktop intactas', async (t) => {
@@ -459,7 +388,7 @@ test('R-6: desconectar Taverns remove só a credencial e preserva destino/demais
     },
     secrets: {},
   });
-  await saveConnector(acc1, { provider: 'discord', channel: DISCORD_CHANNEL_A });
+  store.seedBot(1, { slot: 'primary', token: seal(DISCORD_TOKEN_A) });
   await saveConnector(acc2, { provider: 'taverns', token: TOKEN_B1, destination: DEST_B1 });
 
   // Desconectar Taverns na conta 1
@@ -469,7 +398,7 @@ test('R-6: desconectar Taverns remove só a credencial e preserva destino/demais
   // Conta 1 fica configured=false, preserva o destino e mantém Discord intacto
   const afterDisconnect1 = await publicConnectors(acc1);
   assert.deepEqual(afterDisconnect1.taverns, { configured: false, destination: DEST_A1 });
-  assert.deepEqual(afterDisconnect1.discord, { configured: true, channel: DISCORD_CHANNEL_A });
+  assert.deepEqual(afterDisconnect1.discord, { configured: true });
   assert.doesNotMatch(JSON.stringify(afterDisconnect1), new RegExp(TOKEN_A1));
 
   const rtAfterDisconnect1 = await runtime(acc1, 'taverns');

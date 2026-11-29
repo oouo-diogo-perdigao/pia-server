@@ -1,11 +1,11 @@
 import { guildAccount, hasRecordingRole, requestGuildLink, setRecordingRole, unlinkGuild } from './discord_guild_links.js';
 import { origin } from './auth.js';
-import { ButtonStyle, ComponentType, ChannelType, PermissionFlagsBits, SlashCommandBuilder, Routes } from 'discord.js';
+import { ApplicationCommandType, ButtonStyle, ComponentType, ChannelType, MessageFlags, PermissionFlagsBits, RESTJSONErrorCodes, SlashCommandBuilder, Routes } from 'discord.js';
 import { EndBehaviorType, entersState, VoiceConnectionStatus } from '@discordjs/voice';
 import OpusScript from 'opusscript';
 import { pool } from './db.js';
 import { recordings } from './queue.js';
-import { validateRules } from './state.js';
+import { snowflake, validateRules } from './state.js';
 
 const guildOnly = (name, description) => new SlashCommandBuilder().setName(name).setDescription(description).setContexts(0).setIntegrationTypes(0);
 const adminOnly = (name, description) => guildOnly(name, description).setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
@@ -31,7 +31,8 @@ export const recordingCommands = [
       .addChannelOption((option) => option.setName('notice').setDescription('Canal de aviso')
         .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildVoice).setRequired(true))
       .addIntegerOption((option) => option.setName('minimum').setDescription('Mínimo de pessoas').setMinValue(1).setMaxValue(99))
-      .addUserOption((option) => option.setName('trigger').setDescription('Membro cuja entrada dispara a gravação')))
+      .addUserOption((option) => option.setName('trigger').setDescription('Usuário cuja presença dispara a gravação'))
+      .addRoleOption((option) => option.setName('trigger-role').setDescription('Cargo cuja presença dispara a gravação')))
     .addSubcommand((sub) => sub.setName('off').setDescription('Desativa a regra de um canal')
       .addChannelOption((option) => voice(option).setRequired(true)))
     .addSubcommand((sub) => sub.setName('view').setDescription('Lista regras deste servidor'))
@@ -46,16 +47,31 @@ export const recordingCommands = [
 ].map((command) => command.toJSON());
 
 export async function registerRecordingCommands(client) {
-  const route = Routes.applicationCommands(client.application.id);
-  // Upsert each owned command. Other commands, including /link, stay registered.
+  const { id } = client.application;
+  const route = Routes.applicationCommands(id);
+  const chatInputs = async (scope) => (await client.rest.get(scope))
+    .filter(({ type }) => type === ApplicationCommandType.ChatInput);
+  const removeLegacyLink = async (installed, commandRoute) => {
+    const link = installed.find(({ name }) => name === 'link');
+    if (!link) return;
+    try {
+      await client.rest.delete(commandRoute(link.id));
+    } catch (error) {
+      if (error.code !== RESTJSONErrorCodes.UnknownApplicationCommand) throw error;
+    }
+  };
+
   for (const command of recordingCommands) await client.rest.post(route, { body: command });
+  await removeLegacyLink(await chatInputs(route), (commandId) => Routes.applicationCommand(id, commandId));
+
   // A previous release also published server-scoped commands. Their schemas
   // take precedence over the global copies.
-  for (const guild of client.guilds?.cache.values() || []) {
-    const local = Routes.applicationGuildCommands(client.application.id, guild.id);
-    const installed = new Set((await client.rest.get(local)).map(({ name }) => name));
+  for (const guild of client.guilds?.cache?.values() || []) {
+    const local = Routes.applicationGuildCommands(id, guild.id);
+    const installed = await chatInputs(local);
+    await removeLegacyLink(installed, (commandId) => Routes.applicationGuildCommand(id, guild.id, commandId));
     for (const command of recordingCommands.filter(({ name }) => ['bless', 'unbless'].includes(name))) {
-      if (!installed.has(command.name)) continue;
+      if (!installed.some(({ name }) => name === command.name)) continue;
       const { contexts, integration_types, ...body } = command;
       await client.rest.post(local, { body });
     }
@@ -66,6 +82,73 @@ const isAdmin = (interaction) => Boolean(interaction.memberPermissions?.has(Perm
 const ownChannel = (interaction) => interaction.guild?.voiceStates.cache.get(interaction.user.id)?.channel;
 const guildRules = (rules, guildId) => rules.filter((rule) => rule.guildId === guildId);
 const lines = (items, empty) => items.length ? items.join('\n').slice(0, 1950) : empty;
+const AUTORECORD_TITLE = '📋 Regras de gravação automática';
+const AUTORECORD_COLOR = 0x5865f2;
+const EMBED_FIELD_LIMIT = 1024;
+const MESSAGE_EMBED_LIMIT = 10;
+const MESSAGE_EMBED_TEXT_LIMIT = 6000;
+
+export function autorecordViewEmbeds(rules) {
+  if (!rules.length) return [{
+    title: AUTORECORD_TITLE,
+    color: AUTORECORD_COLOR,
+    description: 'Nenhuma regra configurada neste servidor.',
+  }];
+
+  return rules.map((rule, index) => {
+    const mentions = [
+      ...(rule.triggerUsers ?? []).map((id) => '<@' + id + '>'),
+      ...(rule.triggerRoles ?? []).map((id) => '<@&' + id + '>'),
+    ];
+    const minimum = 'Mínimo de usuários humanos na sala: ' + rule.minPeople + ' (bots não são contados).';
+    let start = minimum + '\nQualquer usuário humano ao atingir o mínimo.';
+    let description;
+    if (mentions.length) {
+      start = minimum + '\nUsuários ou cargos gatilho:';
+      const remaining = [];
+      for (const mention of mentions) {
+        if (!remaining.length && start.length + 1 + mention.length <= EMBED_FIELD_LIMIT) start += ' ' + mention;
+        else remaining.push(mention);
+      }
+      if (remaining.length) description = 'Gatilhos adicionais para o início da gravação\n' + remaining.join(' ');
+    }
+    return {
+      title: rules.length === 1 ? AUTORECORD_TITLE : AUTORECORD_TITLE + ' (' + (index + 1) + '/' + rules.length + ')',
+      color: AUTORECORD_COLOR,
+      ...(description ? { description } : {}),
+      fields: [
+        { name: 'Sala', value: '<#' + rule.channelId + '> · Aviso: <#' + rule.noticeChannelId + '>' },
+        { name: 'Criada por', value: typeof rule.createdBy === 'string' && snowflake.test(rule.createdBy)
+          ? '<@' + rule.createdBy + '>' : 'Painel PIA Server' },
+        { name: 'Regra para o início da gravação', value: start },
+        { name: 'Regra para o fim da gravação', value: 'Sala sem usuários humanos (espera: ' +
+          (rule.emptySeconds || 30) + 's), apenas 1 usuário humano por 2 minutos ou 10 minutos de silêncio.' },
+      ],
+    };
+  });
+}
+
+async function replyWithEmbeds(interaction, embeds, allowedMentions) {
+  const pages = [];
+  let page = [], pageLength = 0;
+  for (const embed of embeds) {
+    const length = embed.title.length + (embed.description?.length ?? 0) +
+      (embed.fields ?? []).reduce((sum, { name, value }) => sum + name.length + value.length, 0);
+    if (page.length === MESSAGE_EMBED_LIMIT || pageLength + length > MESSAGE_EMBED_TEXT_LIMIT) {
+      pages.push(page);
+      page = [];
+      pageLength = 0;
+    }
+    page.push(embed);
+    pageLength += length;
+  }
+  pages.push(page);
+  const [first, ...rest] = pages;
+  await interaction.editReply({ embeds: first, allowedMentions });
+  for (const embeds of rest) {
+    await interaction.followUp({ embeds, allowedMentions, flags: MessageFlags.Ephemeral });
+  }
+}
 
 export function visibleRecordings(items, guildId, userId, admin) {
   return items.filter(({ meta }) => meta.guildId === guildId &&
@@ -76,41 +159,44 @@ export function visibleRecordings(items, guildId, userId, admin) {
 async function changeRules(runtime, account, interaction) {
   const action = interaction.options.getSubcommand();
   const guildId = interaction.guildId;
-  const channel = interaction.options.getChannel('channel');
   const id = account.id;
   if (action === 'view') {
-    return lines(guildRules(account.rules, guildId).map((rule) =>
-      '<#' + rule.channelId + '> · aviso <#' + rule.noticeChannelId + '> · mín. ' + rule.minPeople +
-      (rule.triggerUsers.length ? ' · gatilhos ' +
-        rule.triggerUsers.map((user) => '<@' + user + '>').join(', ') : '')), 'Nenhuma regra neste servidor.');
+    return { embeds: autorecordViewEmbeds(guildRules(account.rules, guildId)) };
+  }
+  const channel = interaction.options.getChannel('channel');
+  let newRule;
+  if (action === 'on') {
+    const notice = interaction.options.getChannel('notice', true);
+    const trigger = interaction.options.getUser('trigger');
+    const triggerRole = interaction.options.getRole('trigger-role');
+    if (trigger?.bot) throw new Error('Escolha um usuário humano. Bots não são contados na sala.');
+    if (triggerRole?.id === guildId) throw new Error('Escolha um cargo específico do servidor.');
+    newRule = {
+      guildId, channelId: channel.id, noticeChannelId: notice.id,
+      minPeople: interaction.options.getInteger('minimum') ?? 2,
+      triggerUsers: trigger ? [trigger.id] : [], triggerRoles: triggerRole ? [triggerRole.id] : [],
+      createdBy: interaction.user.id,
+    };
   }
   const knownChannels = action === 'prune' ? await interaction.client.guilds.fetch(guildId).then((guild) => guild.channels.fetch()) : null;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const { rows: [current] } = await client.query(`SELECT a.rules AS legacy_rules,l.rules
-      FROM pia_server.discord_guild_links l JOIN pia_server.accounts a ON a.id=l.account_id
+    const { rows: [current] } = await client.query(`SELECT l.rules
+      FROM pia_server.discord_guild_links l
       WHERE l.guild_id=$1 AND l.bot_account_id=$2 AND l.bot_slot=$3 AND l.account_id=$4
-      FOR UPDATE OF l,a`, [guildId, runtime.account.id, runtime.slot, id]);
+      FOR UPDATE OF l`, [guildId, runtime.account.id, runtime.slot, id]);
     if (!current) throw new Error('Vincule o servidor com /bless antes de configurar regras.');
-    const previous = runtime.slot === 'primary' ? current.legacy_rules : current.rules ?? [];
+    const previous = current.rules ?? [];
     const rules = previous.filter((rule) => rule.guildId !== guildId ||
       (knownChannels ? knownChannels.has(rule.channelId) && knownChannels.has(rule.noticeChannelId) : rule.channelId !== channel.id));
-    if (action === 'on') {
-      const notice = interaction.options.getChannel('notice', true);
-      const trigger = interaction.options.getUser('trigger');
-      rules.push({ guildId, channelId: channel.id, noticeChannelId: notice.id,
-        minPeople: interaction.options.getInteger('minimum') ?? 2, triggerUsers: trigger ? [trigger.id] : [],
-        emptySeconds: 30 });
-    }
-    const validated = JSON.stringify(validateRules(rules));
-    if (runtime.slot === 'primary')
-      await client.query('UPDATE pia_server.accounts SET rules=$2 WHERE id=$1', [id, validated]);
-    else
-      await client.query(`UPDATE pia_server.discord_guild_links SET rules=$4
-        WHERE guild_id=$1 AND bot_account_id=$2 AND bot_slot=$3`, [guildId, runtime.account.id, runtime.slot, validated]);
+    if (newRule) rules.push(newRule);
+    const validated = validateRules(rules);
+    await client.query(`UPDATE pia_server.discord_guild_links SET rules=$5
+      WHERE guild_id=$1 AND bot_account_id=$2 AND bot_slot=$3 AND account_id=$4`,
+    [guildId, runtime.account.id, runtime.slot, id, JSON.stringify(validated)]);
     await client.query('COMMIT');
-    runtime.setDestinations(new Map(runtime.destinations).set(guildId, { ...account, rules }));
+    runtime.setDestinations(new Map(runtime.destinations).set(guildId, { ...account, rules: validated }));
     return action === 'prune' ? 'Regras removidas: ' + (previous.length - rules.length) + '.' : 'Regra atualizada.';
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
@@ -274,9 +360,11 @@ async function run(runtime, interaction) {
 
 export async function handleRecordingCommand(runtime, interaction) {
   try {
-    await interaction.deferReply({ flags: 64 });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const result = await run(runtime, interaction);
-    await interaction.editReply({ ...(typeof result === 'string' ? { content: result } : result), allowedMentions: { parse: [] } });
+    const allowedMentions = { parse: [] };
+    if (result.embeds) await replyWithEmbeds(interaction, result.embeds, allowedMentions);
+    else await interaction.editReply({ ...(typeof result === 'string' ? { content: result } : result), allowedMentions });
   } catch (error) {
     if (interaction.deferred) {
       await interaction.editReply({ content: error.code ? 'A operação falhou. Confira as permissões da PIA e tente novamente.' :

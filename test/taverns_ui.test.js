@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 const ui = readFileSync(new URL('../web/ui.js', import.meta.url), 'utf8');
 
-test('web/index.html segue layout, ordem, acessibilidade, estado inicial desabilitado e preserva Discord', () => {
+test('web/index.html mantém o layout do Taverns e o array único de bots Discord', () => {
   const tavernsMatch = html.match(/data-connector-panel="taverns"[\s\S]*?<\/div>\s*<\/section>/);
   assert.ok(tavernsMatch, 'Painel taverns não encontrado');
   const tavernsHtml = tavernsMatch[0];
@@ -48,7 +48,7 @@ test('web/index.html segue layout, ordem, acessibilidade, estado inicial desabil
   assert.match(tavernsHtml, /font-family:\s*monospace/);
   assert.match(tavernsHtml, /aria-describedby="taverns-destination-help taverns-destination-error"/);
 
-  // Preservação do painel Discord
+  // O painel Discord mantém apenas o cadastro por bot.
   for (const id of [
     'discord',
     'discord-reveal',
@@ -59,8 +59,10 @@ test('web/index.html segue layout, ordem, acessibilidade, estado inicial desabil
     'discord-test',
     'discord-remove',
   ]) {
-    assert.ok(html.includes(`id="${id}"`), `Regressão Discord: faltando #${id}`);
+    assert.ok(!html.includes(`id="${id}"`), `Controle Discord legado encontrado: #${id}`);
   }
+  assert.match(html, /id="discord-bots"/);
+  assert.match(html, /id="discord-new-token-reveal"/);
 });
 
 test('web/ui.js implementa estados carregando/erro/vazio/sucesso, validação inline, dirty, R-6 e distinção gravação vs recarga', () => {
@@ -93,8 +95,7 @@ test('web/ui.js implementa estados carregando/erro/vazio/sucesso, validação in
   assert.match(ui, /Remover o bot do Taverns\? O token será removido\. O destino padrão continuará salvo e reaparecerá quando você reconectar o bot\./);
   assert.match(ui, /Bot do Taverns removido\. O destino padrão continua salvo\./);
 
-  // Discord preservado
-  assert.match(ui, /on\('discord-save-channel',\s*\(\)\s*=>\s*saveConnector\('discord',\s*\{\s*channel:\s*input\('discord-channel'\)\s*\}\)\)/);
+  assert.doesNotMatch(ui, /discord-save-channel|connectors\/discord-link/);
 });
 
 
@@ -123,7 +124,7 @@ test('POST bem-sucedido seguido de falha na leitura mantém Salvar destino bloqu
     if (!canRead) throw new Error('HTTP 503');
     return {
       taverns: { configured: true, destination: saved },
-      discord: { configured: true, channel: '123456789012345678' },
+      discord: { configured: true },
       google: [], microsoft: [], objectStorage: [],
     };
   };
@@ -136,14 +137,14 @@ test('POST bem-sucedido seguido de falha na leitura mantém Salvar destino bloqu
   const messages = [];
   const refresh = runInNewContext([
     'let connectorState;',
-    slice('function on(', 'let destinationRequest'),
+    slice('function on(', 'function currentPage'),
     slice('const TAVERNS_DESTINATION_RE', 'async function removeAccount'),
     slice("on('taverns-save-destination'", "element('taverns-destination').addEventListener"),
     'refreshConnectors;',
   ].join('\n'), {
     api, element, input: (id) => element(id).value,
     say: (message) => messages.push(message),
-    document: { querySelector: () => null }, botSecrets: {},
+    document: { querySelector: () => null }, tavernsSecret: { configured() {} }, discordCards: new Map(),
     storageFields: async () => {}, Option: class {},
   });
 
@@ -162,6 +163,6 @@ test('POST bem-sucedido seguido de falha na leitura mantém Salvar destino bloqu
   await refresh();
   assert.equal(field.value, destination);
   assert.ok(!field.disabled && !save.disabled && !sendTest.disabled);
-  assert.equal(element('discord-channel').value, '123456789012345678');
+  assert.equal(element('discord-state').textContent, '· configurado');
   assert.deepEqual(requests.map(([path]) => path), ['connectors/save', 'connectors', 'connectors']);
 });

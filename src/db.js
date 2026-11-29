@@ -48,21 +48,36 @@ export async function migrate() {
       slot text NOT NULL, name text NOT NULL, token text NOT NULL, discord_id text NOT NULL UNIQUE,
       PRIMARY KEY (account_id, slot)
     );
+    ALTER TABLE pia_server.discord_bots ADD COLUMN IF NOT EXISTS recording_folder_id text;
+    ALTER TABLE pia_server.discord_bots ADD COLUMN IF NOT EXISTS recording_folder_name text;
+    ALTER TABLE pia_server.discord_bots ADD COLUMN IF NOT EXISTS recording_drive_account text;
     WITH migrated AS (
       INSERT INTO pia_server.discord_bots(account_id, slot, name, token, discord_id)
       SELECT id, 'dark', 'PIA Darth', discord_dark_token, discord_dark_bot_id
       FROM pia_server.accounts WHERE discord_dark_token IS NOT NULL AND discord_dark_bot_id IS NOT NULL
-      ON CONFLICT (account_id, slot) DO UPDATE SET slot=EXCLUDED.slot
+      ON CONFLICT DO NOTHING
       RETURNING account_id
     )
     UPDATE pia_server.accounts SET discord_dark_token=NULL, discord_dark_bot_id=NULL
     WHERE id IN (SELECT account_id FROM migrated);
+    CREATE TABLE IF NOT EXISTS pia_server.schema_migrations (name text PRIMARY KEY);
+    UPDATE pia_server.discord_bots b SET recording_folder_id=COALESCE(a.recording_folder_id,a.folder_id),
+      recording_folder_name=COALESCE(b.recording_folder_name,a.recording_folder_name),
+      recording_drive_account=COALESCE(b.recording_drive_account,a.recording_drive_account)
+      FROM pia_server.accounts a WHERE a.id=b.account_id AND b.recording_folder_id IS NULL
+        AND COALESCE(a.recording_folder_id,a.folder_id) IS NOT NULL
+        AND NOT (b.slot='primary' AND a.discord_token IS NOT NULL)
+        AND NOT (b.slot='dark' AND a.discord_dark_token IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM pia_server.schema_migrations WHERE name='0006-bot-drive-backfill');
+    INSERT INTO pia_server.schema_migrations(name) VALUES('0006-bot-drive-backfill') ON CONFLICT DO NOTHING;
     CREATE TABLE IF NOT EXISTS pia_server.discord_guild_links (
       guild_id text NOT NULL, bot_account_id bigint NOT NULL REFERENCES pia_server.accounts(id) ON DELETE CASCADE,
       account_id bigint NOT NULL REFERENCES pia_server.accounts(id) ON DELETE CASCADE,
       linked_by text NOT NULL, bot_slot text NOT NULL DEFAULT 'primary', PRIMARY KEY (guild_id, bot_account_id, bot_slot)
     );
     ALTER TABLE pia_server.discord_guild_links ADD COLUMN IF NOT EXISTS bot_slot text NOT NULL DEFAULT 'primary';
+    CREATE INDEX IF NOT EXISTS discord_shared_review_by_account ON pia_server.discord_guild_links(account_id)
+      WHERE bot_account_id<>account_id AND bot_slot LIKE 'review-primary:%';
     DO $guild_links$
     BEGIN
       IF EXISTS (SELECT 1 FROM pg_constraint
@@ -77,9 +92,6 @@ export async function migrate() {
     ALTER TABLE pia_server.discord_guild_links ADD COLUMN IF NOT EXISTS guild_name text;
     ALTER TABLE pia_server.discord_guild_links ADD COLUMN IF NOT EXISTS default_channel_id text;
     ALTER TABLE pia_server.discord_guild_links ADD COLUMN IF NOT EXISTS rules jsonb;
-    UPDATE pia_server.discord_guild_links l SET rules=COALESCE(
-      (SELECT jsonb_agg(rule) FROM jsonb_array_elements(a.rules) rule WHERE rule->>'guildId'=l.guild_id), '[]'::jsonb)
-      FROM pia_server.accounts a WHERE a.id=l.account_id AND l.bot_slot='dark' AND l.rules IS NULL;
     CREATE TABLE IF NOT EXISTS pia_server.discord_link_requests (
       digest text PRIMARY KEY, guild_id text NOT NULL, discord_user text NOT NULL,
       bot_account_id bigint NOT NULL REFERENCES pia_server.accounts(id) ON DELETE CASCADE,
@@ -88,6 +100,65 @@ export async function migrate() {
     );
     ALTER TABLE pia_server.discord_link_requests ADD COLUMN IF NOT EXISTS guild_name text;
     ALTER TABLE pia_server.discord_link_requests ADD COLUMN IF NOT EXISTS bot_slot text NOT NULL DEFAULT 'primary';
+    -- Only a fresh /bless can attest a bot identity and select a held link.
+    -- Leave existing requests unproven; never infer their ID from a reused slot.
+    ALTER TABLE pia_server.discord_link_requests ADD COLUMN IF NOT EXISTS bot_discord_id text;
+    ALTER TABLE pia_server.discord_link_requests ADD COLUMN IF NOT EXISTS review_bot_slot text;
+    -- The old runtime used the same key for the account credential and a table bot
+    -- occupying primary. A link stored only under that key cannot identify either bot.
+    DO $primary_slots$
+    DECLARE collision record; review_slot text;
+    BEGIN
+      FOR collision IN
+        SELECT a.id, a.discord_bot_id AS legacy_id, b.discord_id AS occupant_id
+        FROM pia_server.accounts a JOIN pia_server.discord_bots b ON b.account_id=a.id AND b.slot='primary'
+        WHERE a.discord_token IS NOT NULL AND a.discord_bot_id IS NOT NULL
+          AND b.discord_id<>a.discord_bot_id
+          AND NOT EXISTS (SELECT 1 FROM pia_server.discord_bots registered WHERE registered.discord_id=a.discord_bot_id)
+        FOR UPDATE OF a,b
+      LOOP
+        review_slot := 'review-primary:' || collision.legacy_id || ':' || collision.occupant_id;
+        UPDATE pia_server.discord_guild_links SET bot_slot=review_slot
+          WHERE bot_account_id=collision.id AND bot_slot='primary';
+        UPDATE pia_server.discord_link_requests SET bot_slot=review_slot
+          WHERE bot_account_id=collision.id AND bot_slot='primary';
+        IF EXISTS (SELECT 1 FROM pia_server.discord_guild_links WHERE bot_account_id=collision.id AND bot_slot=review_slot)
+          OR EXISTS (SELECT 1 FROM pia_server.discord_link_requests WHERE bot_account_id=collision.id AND bot_slot=review_slot) THEN
+          RAISE WARNING 'Vínculos Discord com origem ambígua foram preservados para revisão.';
+        END IF;
+        UPDATE pia_server.discord_bots SET slot=gen_random_uuid()::text
+          WHERE account_id=collision.id AND slot='primary';
+      END LOOP;
+    END $primary_slots$;
+    WITH migrated AS (
+      INSERT INTO pia_server.discord_bots(account_id,slot,name,token,discord_id,
+        recording_folder_id,recording_folder_name,recording_drive_account)
+      SELECT id,'primary',COALESCE(NULLIF(discord_bot_name,''),'PIA'),discord_token,discord_bot_id,
+        COALESCE(recording_folder_id,folder_id),recording_folder_name,recording_drive_account
+      FROM pia_server.accounts a WHERE a.discord_token IS NOT NULL AND a.discord_bot_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM pia_server.discord_bots other WHERE other.discord_id=a.discord_bot_id
+          AND (other.account_id<>a.id OR other.slot<>'primary'))
+      ON CONFLICT (account_id,slot) DO UPDATE SET
+        token=EXCLUDED.token, name=EXCLUDED.name,
+        recording_folder_id=COALESCE(discord_bots.recording_folder_id,EXCLUDED.recording_folder_id),
+        recording_folder_name=COALESCE(discord_bots.recording_folder_name,EXCLUDED.recording_folder_name),
+        recording_drive_account=COALESCE(discord_bots.recording_drive_account,EXCLUDED.recording_drive_account)
+      WHERE discord_bots.discord_id=EXCLUDED.discord_id
+      RETURNING account_id
+    )
+    UPDATE pia_server.accounts SET discord_token=NULL,discord_bot_id=NULL,discord_bot_name=NULL
+    WHERE id IN (SELECT account_id FROM migrated);
+    DO $bot_conflicts$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pia_server.accounts
+        WHERE (discord_token IS NOT NULL AND discord_bot_id IS NOT NULL)
+          OR (discord_dark_token IS NOT NULL AND discord_dark_bot_id IS NOT NULL)) THEN
+        RAISE WARNING 'Conflito na migração de bots Discord; origem e destino preservados para revisão.';
+      END IF;
+    END $bot_conflicts$;
+    UPDATE pia_server.discord_guild_links l SET rules=COALESCE(
+      (SELECT jsonb_agg(rule) FROM jsonb_array_elements(a.rules) rule WHERE rule->>'guildId'=l.guild_id), '[]'::jsonb)
+      FROM pia_server.accounts a WHERE a.id=l.account_id AND l.bot_slot IN ('primary','dark') AND l.rules IS NULL;
     CREATE TABLE IF NOT EXISTS pia_server.sessions (
       digest text PRIMARY KEY, account_id bigint NOT NULL REFERENCES pia_server.accounts(id) ON DELETE CASCADE,
       purpose text NOT NULL CHECK (purpose IN ('web', 'mcp')),
