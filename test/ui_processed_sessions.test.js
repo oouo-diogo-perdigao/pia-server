@@ -241,6 +241,19 @@ test('primeira carga sem sessão mantém o login Google', async (t) => {
   assert.equal(nodes.get('recordings-startup').hidden, true);
 });
 
+test('histórico aberto volta ao fluxo de login quando a sessão expira', async (t) => {
+  let response = { body: { ...account, processedSessions: [recent] } };
+  const { ui, nodes, location } = await openWorkspace(t, () => response);
+  location.reload = t.mock.fn();
+  await ui.initUi();
+  assert.equal(nodes.get('processed-sessions-list').children.length, 1);
+
+  response = { status: 401 };
+  await nodes.get('refresh').onclick();
+  assert.equal(location.reload.mock.callCount(), 1);
+  assert.notEqual(nodes.get('refresh').textContent, 'Tentar novamente');
+});
+
 test('atualização mantém a lista e o foco durante carga, erro e nova tentativa bem-sucedida', async (t) => {
   let response = { body: { ...account, processedSessions: [older] } };
   const { ui, nodes, document, calls } = await openWorkspace(t, () => response);

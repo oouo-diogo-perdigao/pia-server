@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### 0007 — Processamento e histórico de sessões
+
+- A aba Gravações reúne o modo de processamento e o histórico das sessões publicadas, com título, campanha, destino e links para os arquivos disponíveis.
+- Se uma atualização falhar, o painel mantém a última lista carregada e oferece nova tentativa. Quando a sessão de acesso expira, o painel volta ao login.
+
 ### 0003 — Plano Pro e enquete no Discord (em desenvolvimento)
 - A imagem inclui Python 3.12 e a revisão do worker usada pelo servidor. O processamento Pro exige contexto autenticado da API de IA e registra a pendência quando ele está ausente.
 - A API administrativa exige sessão de administrador e origem na VPN autorizada. A administração lista contas e permite alterar o plano Pro.

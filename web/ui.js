@@ -743,7 +743,11 @@ element('refresh').onclick = async () => {
   try {
     await refreshStatus();
     status.textContent = '';
-  } catch {
+  } catch (error) {
+    if (error.status === 401) {
+      location.reload();
+      return;
+    }
     status.textContent = 'Não foi possível atualizar. Exibindo os últimos dados carregados.';
     button.textContent = 'Tentar novamente';
   } finally {
