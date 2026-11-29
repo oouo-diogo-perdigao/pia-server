@@ -80,40 +80,6 @@
       <p id="processing-feedback" role="status" aria-live="polite"></p>
     </div>
   </section>
-  <section data-page="recordings">
-    <h2>Bot Discord e Google Drive</h2>
-    <p id="recording-destination">Nenhuma pasta selecionada.</p>
-    <button id="drive">Escolher pasta de gravações</button>
-    <dialog id="drive-picker" aria-labelledby="drive-picker-title">
-      <h3 id="drive-picker-title">Pasta de gravações no Google Drive</h3>
-      <p>Para encontrar mais pastas, autorize uma conta em <a href="#connectors/google" id="drive-google-settings">Conectores / Google</a>.</p>
-      <label>Conta Google <select id="drive-account"></select></label>
-      <div id="drive-path" class="drive-path" aria-label="Caminho da pasta"></div>
-      <ul id="drive-folders" class="drive-folders"></ul>
-      <button id="drive-more" hidden>Carregar mais</button>
-      <p id="drive-picker-feedback" role="status"></p>
-      <label>Nome da nova pasta <input id="drive-new-folder" maxlength="120"></label>
-      <div class="drive-picker-actions">
-        <button id="drive-create">Criar e usar nova pasta</button>
-        <button id="drive-select">Usar esta pasta</button>
-        <button id="drive-close">Fechar</button>
-      </div>
-    </dialog>
-    <p id="connections"></p><a id="folder" hidden target="_blank" rel="noopener">Abrir pasta de gravações</a>
-  </section>
-  <section data-page="recordings">
-    <h2>Regras de gravação</h2>
-    <p>Sem regras, o bot não grava. Use os IDs copiados com o modo desenvolvedor do Discord. O canal de aviso precisa ser visível aos participantes. Uma lista vazia de participantes permite iniciar quando qualquer pessoa completar o mínimo.</p>
-    <label>Regras da PIA principal em JSON <textarea id="rules" rows="12" spellcheck="false"></textarea></label>
-    <button id="example">Inserir exemplo</button>
-    <button id="save-rules" disabled>Salvar regras</button>
-    <div id="discord-bot-rules"></div>
-  </section>
-  <section data-page="recordings">
-    <h2>Gravações e uploads</h2>
-    <button id="refresh">Atualizar</button>
-    <ul id="recordings"></ul>
-  </section>
   <section data-page="mcp">
     <h2>MCP</h2>
     <p>Use <code>/mcp</code> neste domínio. Escolha a validade ao emitir um token.</p>
@@ -214,25 +180,43 @@
       <button id="storage-save">Salvar conta</button>
       <button id="storage-remove">Remover conta</button>
     </div>
-    <div class="connector-panel" data-connector-panel="discord" hidden><h3>Discord <span id="discord-state"></span></h3>
-      <div class="secret-field">
-        <label>Token do bot <input id="discord" type="password" autocomplete="new-password"></label>
-        <button id="discord-reveal" type="button" aria-label="Mostrar token do bot" aria-pressed="false" title="Mostrar token do bot" hidden>{{icon:Eye}}
-          </button>
-      </div>
-      <button id="save-discord">Conectar bot</button>
-      <label>ID do canal padrão do conector <input id="discord-channel" inputmode="numeric"></label>
-      <button id="discord-save-channel">Salvar canal</button>
-      <button id="discord-link">Habilitar /link para administradores</button>
-      <button id="discord-test">Enviar mensagem de teste</button>
-      <button id="discord-remove">Remover bot</button>
-      <h4>Bots e servidores</h4>
+    <div class="connector-panel" data-connector-panel="discord" hidden><h3>Bots do Discord <span id="discord-state"></span></h3>
       <button id="refresh-discord-bots" type="button">Atualizar conexões</button>
+      <p id="discord-bots-status" role="status">Carregando bots do Discord…</p>
       <div id="discord-bots"></div>
-      <h4>Adicionar bot</h4>
-      <label>Nome <input id="discord-new-name" maxlength="80"></label>
-      <label>Token <input id="discord-new-token" type="password" autocomplete="new-password"></label>
-      <button id="add-discord-bot" type="button">Adicionar bot</button>
+      <fieldset class="discord-bot">
+        <legend>Adicionar bot</legend>
+        <label>Nome <input id="discord-new-name" maxlength="80"></label>
+        <div class="secret-field">
+          <label>Token do bot <input id="discord-new-token" type="password" autocomplete="new-password"></label>
+          <button id="discord-new-token-reveal" type="button" aria-label="Mostrar token do bot" aria-pressed="false" title="Mostrar token do bot">{{icon:Eye}}</button>
+        </div>
+        <button id="add-discord-bot" type="button">Adicionar bot</button>
+      </fieldset>
+      <template id="icon-eye-template">{{icon:Eye}}</template>
+      <dialog id="discord-confirm" aria-labelledby="discord-confirm-title" aria-describedby="discord-confirm-text">
+        <h4 id="discord-confirm-title"></h4>
+        <p id="discord-confirm-text"></p>
+        <form method="dialog">
+          <button value="cancel" autofocus>Cancelar</button>
+          <button id="discord-confirm-action" value="confirm"></button>
+        </form>
+      </dialog>
+      <dialog id="drive-picker" aria-labelledby="drive-picker-title">
+        <h3 id="drive-picker-title">Pasta de gravações no Google Drive</h3>
+        <p>Para encontrar mais pastas, autorize uma conta em <a href="#connectors/google" id="drive-google-settings">Conectores / Google</a>.</p>
+        <label>Conta Google <select id="drive-account"></select></label>
+        <div id="drive-path" class="drive-path" aria-label="Caminho da pasta"></div>
+        <ul id="drive-folders" class="drive-folders"></ul>
+        <button id="drive-more" hidden>Carregar mais</button>
+        <p id="drive-picker-feedback" role="status"></p>
+        <label>Nome da nova pasta <input id="drive-new-folder" maxlength="120"></label>
+        <div class="drive-picker-actions">
+          <button id="drive-create">Criar e usar nova pasta</button>
+          <button id="drive-select">Usar esta pasta</button>
+          <button id="drive-close">Fechar</button>
+        </div>
+      </dialog>
     </div>
     <div class="connector-panel" data-connector-panel="taverns" hidden><h3>Taverns <span id="taverns-state"></span></h3>
       <div class="secret-field">
@@ -241,6 +225,7 @@
           </button>
       </div>
       <button id="taverns-save">Salvar bot</button>
+      <p id="taverns-token-status" class="secret-feedback" role="status"></p>
       <label>Destino padrão (ID da taverna/ID do canal) <input id="taverns-destination" type="text" placeholder="ID da taverna/ID do canal" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="taverns-destination-help taverns-destination-error" style="font-family: monospace; width: 100%; text-overflow: clip;" disabled></label>
       <p id="taverns-destination-help">Carregando configuração do Taverns…</p>
       <p id="taverns-destination-error" role="alert" hidden></p>

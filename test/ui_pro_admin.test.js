@@ -73,8 +73,7 @@ function createFakeDom(initialHash = '#recordings') {
 
   const allIds = [
     'feedback', 'login', 'panel', 'page-title', 'account', 'account-email', 'account-initial',
-    'account-picture', 'account-menu', 'connections', 'folder', 'recording-destination', 'rules',
-    'save-rules', 'example', 'recordings', 'devices', 'refresh', 'drive', 'drive-picker',
+    'account-picture', 'account-menu', 'devices', 'drive-picker',
     'drive-account', 'drive-path', 'drive-folders', 'drive-more', 'drive-picker-feedback',
     'drive-new-folder', 'drive-create', 'drive-select', 'drive-close', 'drive-google-settings',
     'prepare-device-drive', 'mcp-expiration', 'mcp-custom-expiration', 'mcp-days', 'mcp',
@@ -82,9 +81,9 @@ function createFakeDom(initialHash = '#recordings') {
     'calendar-lead', 'secretary-save', 'secretary-error', 'storage-account', 'storage-name',
     'storage-type', 'storage-endpoint', 'storage-public', 'storage-bucket', 'storage-region',
     'storage-color', 'storage-access', 'storage-secret', 'storage-reveal', 'storage-default',
-    'storage-save', 'storage-remove', 'discord', 'discord-reveal', 'discord-state',
-    'save-discord', 'discord-channel', 'discord-save-channel', 'discord-link', 'discord-test',
-    'discord-remove', 'taverns-token', 'taverns-reveal', 'taverns-state', 'taverns-save',
+    'storage-save', 'storage-remove', 'discord-state', 'discord-bots', 'discord-bots-status',
+    'refresh-discord-bots', 'discord-new-name', 'discord-new-token', 'discord-new-token-reveal', 'add-discord-bot',
+    'taverns-token', 'taverns-reveal', 'taverns-state', 'taverns-save',
     'taverns-remove', 'taverns-destination', 'taverns-test',
     'admin', 'admin-link', 'admin-denied', 'admin-vpn-blocked', 'admin-retry',
     'admin-blocked-feedback', 'admin-content', 'admin-add-form', 'email', 'admin-email-error',
@@ -312,7 +311,7 @@ test('C1: resposta 403 em operação admin limpa dados e retorna ao estado bloqu
   assert.equal(dom.el('admin-link').hidden, true);
 });
 
-test('C2: conta padrão vê Plano Padrão (local) sem controles; conta Pro salva modo e trata 403 preservando regras', async () => {
+test('C2: conta Pro salva modo, acessa regras pelos Conectores e trata mudança de plano', async () => {
   let statusPayload = {
     email: 'pro@example.com', admin: false, isAdminAccount: false, adminVpnAllowed: false,
     pro: true, server_processing: false, rules: [{ guildId: '1', channelId: '2' }], recordings: [],
@@ -341,14 +340,15 @@ test('C2: conta padrão vê Plano Padrão (local) sem controles; conta Pro salva
   assert.equal(dom.el('save-processing-mode').disabled, false);
   assert.equal(dom.el('processing-prerequisites').hidden, false);
   assert.match(dom.el('processing-prerequisites').textContent, /Para processar no servidor, configure bucket e campanha/);
+  assert.ok(dom.el('processing-prerequisites').children.some((node) =>
+    node.href === '#connectors/discord' && node.textContent === 'Conectores / Discord'));
 
   // Confirmar salvamento
   await ui.saveProcessingMode();
   assert.equal(dom.el('processing-feedback').textContent, 'Modo de processamento salvo.');
   assert.equal(dom.el('save-processing-mode').disabled, true);
 
-  // Simular edição não salva nas regras + tentativa de mudança que retorna 403 (rebaixado)
-  dom.el('rules').value = '[{"custom":true}]';
+  // Simular tentativa de mudança que retorna 403 (rebaixado)
   dom.el('processing-mode-server').checked = false;
   dom.el('processing-mode-local').checked = true;
   dom.el('processing-mode-local').onchange();
@@ -360,6 +360,4 @@ test('C2: conta padrão vê Plano Padrão (local) sem controles; conta Pro salva
   assert.equal(dom.el('processing-pro').hidden, true);
   assert.equal(dom.el('processing-plan-notice').hidden, false);
   assert.equal(dom.el('processing-plan-notice').textContent, 'Seu plano mudou. Novas gravações serão processadas somente localmente.');
-  // Não sobrescreve outras configurações
-  assert.equal(dom.el('rules').value, '[{"custom":true}]');
 });
