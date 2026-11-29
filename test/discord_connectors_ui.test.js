@@ -368,6 +368,20 @@ test('resposta pendente do Discord não afeta foco nem token quando o card é re
   assert.equal(tokenInput(remaining).type, 'password');
 });
 
+test('remover o último bot move o foco para Adicionar bot', async () => {
+  const page = simulate((path, data) => {
+    if (path === 'discord' && data.remove) page.state.discordBots = [];
+  }, { discordBots: [bot('primary', 'Único')] });
+  page.select('discord');
+  await page.ui.refresh();
+  const remove = button(page.element('discord-bots'), 'Remover bot');
+  remove.focus();
+  const removing = remove.click();
+  page.element('discord-confirm').close('confirm');
+  await removing;
+  assert.equal(page.focus.active, page.element('add-discord-bot'));
+});
+
 test('respostas atrasadas de tokens são descartadas ao trocar de conector, navegar ou atualizar os cards', async () => {
   const pending = [];
   const page = simulate((path) => {

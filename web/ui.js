@@ -456,7 +456,8 @@ function wireDiscordAction(button, action, { pending, success, failure, reload =
       running = false;
       button.disabled = false;
       if (confirm && discordIsActive() && !element('panel').hidden && document.activeElement === document.body) {
-        (button.isConnected ? button : element('refresh-discord-bots')).focus();
+        const listControl = discordCards.size ? 'refresh-discord-bots' : 'add-discord-bot';
+        (button.isConnected ? button : element(listControl)).focus();
       }
     }
   };
