@@ -14,6 +14,7 @@ import { root, save, snowflake } from './state.js';
 
 const recordingChannels = new Set();
 const RATE = 48000;
+const SINGLE_PLAYER_MS = 120000;
 const SILENCE_MS = 5 * 60 * 1000;
 const NOTICE = '🔴 A PIA vai gravar este canal de voz em faixas separadas e guardar a sessão no Google Drive. Saia do canal se não quiser participar.';
 
@@ -29,7 +30,7 @@ export function positionForFrame(samplesWritten, elapsedMs, frameSamples) {
   return expected > samplesWritten + RATE * 0.06 ? expected : samplesWritten;
 }
 
-class Recording {
+export class Recording {
   constructor(account, connection, rule, channel, requester, notice, runtime) {
     this.connection = connection;
     this.channel = channel;
@@ -52,7 +53,10 @@ class Recording {
     this.syncMembers(date.toISOString());
     this.persist();
     this.panels.update(this.meta, connection.ping);
-    this.panelTimer = setInterval(() => this.panels.update(this.meta, connection.ping), 15000);
+    this.panelTimer = setInterval(() => {
+      this.checkAttendance();
+      if (!this.closed) this.panels.update(this.meta, connection.ping);
+    }, 15000);
     this.panelTimer.unref();
     connection.receiver.speaking.on('start', (userId) => this.listen(userId));
     this.lastSound = this.started;
@@ -79,6 +83,27 @@ class Recording {
       changed = true;
     }
     return changed;
+  }
+
+  checkAttendance() {
+    if (this.closed) return;
+    const humans = this.channel.members.filter((member) => !member.user.bot).size;
+    if (humans !== 1) {
+      clearTimeout(this.singlePlayerTimer);
+      this.singlePlayerTimer = null;
+      if (humans === 0) this.finish('Canal de voz sem participantes.');
+    } else if (!this.singlePlayerTimer) {
+      this.singlePlayerTimer = setTimeout(() => {
+        this.singlePlayerTimer = null;
+        if (this.closed) return;
+        const remaining = this.channel.members.filter((member) => !member.user.bot).size;
+        if (remaining <= 1) {
+          if (this.syncMembers()) this.persist();
+          this.finish(remaining ? 'Apenas um participante por dois minutos.' : 'Canal de voz sem participantes.');
+        }
+      }, SINGLE_PLAYER_MS);
+      this.singlePlayerTimer.unref();
+    }
   }
 
   checkSilence() {
@@ -139,6 +164,7 @@ class Recording {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.silenceTimer);
+    clearTimeout(this.singlePlayerTimer);
     clearInterval(this.panelTimer);
     const samples = Math.floor((performance.now() - this.started) * RATE / 1000);
     this.meta.tracks = [];
@@ -174,6 +200,7 @@ export class DiscordRecorder {
   pending = new Set();
   blocked = new Set();
   error = '';
+  commandsError = '';
   closed = false;
 
   constructor(account, token, destinations = new Map(), slot = 'primary') {
@@ -183,9 +210,13 @@ export class DiscordRecorder {
     this.client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
     this.panels = new RecordingPanels(this.client);
     this.client.on(Events.ClientReady, () => {
+      this.error = '';
       this.evaluate();
-      registerRecordingCommands(this.client).catch(() => {
-        console.error('Não foi possível registrar os comandos de gravação do Discord.');
+      registerRecordingCommands(this.client).then(() => {
+        this.commandsError = '';
+      }).catch(() => {
+        this.commandsError = 'Falha ao registrar os comandos de gravação no Discord.';
+        console.error(this.commandsError);
       });
     });
     this.client.on(Events.VoiceStateUpdate, (before, after) => {
@@ -219,7 +250,7 @@ export class DiscordRecorder {
 
   setDestinations(destinations) {
     const signature = (routes) => JSON.stringify([...routes].sort(([a], [b]) => a.localeCompare(b))
-      .map(([guild, account]) => [guild, account.id, recordingFolder(account), account.recording_drive_account, Boolean(account.drive_refresh), account.rules]));
+      .map(([guild, account]) => [guild, account.id, recordingFolder(account), account.recording_drive_account, Boolean(account.drive_refresh), account.default_channel_id, account.rules]));
     const changed = signature(this.destinations) !== signature(destinations);
     this.destinations = destinations;
     if (changed) this.evaluate();
@@ -235,10 +266,10 @@ export class DiscordRecorder {
       const rule = recording.meta.requester || destination?.id !== recording.accountId
         ? recording.rule : rules.get(channelId);
       if (!rule) { recording.finish('Regra de gravação desativada.', { label: 'Autorecord' }); continue; }
-      if (recording.syncMembers()) {
-        recording.persist();
-        this.panels.update(recording.meta, recording.connection.ping);
-      }
+      const changed = recording.syncMembers();
+      if (changed) recording.persist();
+      recording.checkAttendance();
+      if (changed && !recording.closed) this.panels.update(recording.meta, recording.connection.ping);
     }
     for (const rule of rules.values()) {
       const account = this.destinations.get(rule.guildId);
@@ -270,7 +301,7 @@ export class DiscordRecorder {
     try {
       const configured = account.rules.find((rule) => rule.channelId === channel.id);
       const rule = { guildId: channel.guildId, channelId: channel.id,
-        noticeChannelId: channel.isSendable() ? channel.id : configured?.noticeChannelId,
+        noticeChannelId: channel.isSendable() ? channel.id : configured?.noticeChannelId || account.default_channel_id,
         minPeople: 1, emptySeconds: 30 };
       const session = await this.start(account, rule, channel, requester, controlChannel);
       if (!session) throw new Error('A gravação não começou. Confira se ainda há participantes no canal.');
@@ -305,16 +336,16 @@ export class DiscordRecorder {
   }
 
   async startRecording(account, rule, channel, requester, controlChannel) {
-    const notice = rule.noticeChannelId && await this.client.channels.fetch(rule.noticeChannelId);
-    if (!notice?.isSendable() || notice.guildId !== rule.guildId) throw new Error('A PIA precisa enviar o aviso no chat do canal antes de gravar.');
-    const announcement = await notice.send({ content: NOTICE, allowedMentions: { parse: [] } });
     const destination = async () => {
       if (this.closed) return;
       const current = await guildAccount(this.account.id, rule.guildId, this.slot);
       if (current?.id === account.id && current.drive_refresh && recordingFolder(current) &&
           (requester || current.rules.some((item) => item.channelId === rule.channelId))) return current;
     };
-    if (!await destination() || channel.members.filter((member) => !member.user.bot).size < rule.minPeople) return false;
+    if (!await destination() || channel.members.filter((member) => !member.user.bot).size < rule.minPeople) return;
+    const notice = rule.noticeChannelId && await this.client.channels.fetch(rule.noticeChannelId);
+    if (!notice?.isSendable() || notice.guildId !== rule.guildId) throw new Error('A PIA precisa enviar o aviso no chat do canal antes de gravar.');
+    const announcement = await notice.send({ content: NOTICE, allowedMentions: { parse: [] } });
     const connection = this.connect(channel);
     try {
       await entersState(connection, VoiceConnectionStatus.Ready, 15000);
@@ -330,12 +361,17 @@ export class DiscordRecorder {
             allowedMentions: { parse: [] } });
         } catch (error) { console.error('Discord: painel mantido no canal de aviso, código ' + (error.code || 'request')); }
       }
+      if (channel.members.filter((member) => !member.user.bot).size < rule.minPeople) {
+        connection.destroy();
+        return;
+      }
       const session = new Recording(current, connection, rule, channel, requester, panelMessage, this);
       this.sessions.set(channel.id, session);
       this.blocked.add(channel.id);
       connection.on(VoiceConnectionStatus.Disconnected, () => session.finish('Conexão de voz interrompida.'));
       connection.on('error', () => session.finish('Falha na conexão de voz.'));
       this.error = '';
+      session.checkAttendance();
       return session;
     } catch (error) {
       if (connection.state.status !== VoiceConnectionStatus.Destroyed) connection.destroy();

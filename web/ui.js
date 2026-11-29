@@ -63,9 +63,7 @@ async function refresh() {
   element('connections').textContent = 'Discord: ' + (state.discordConnected ? 'conectado' :
     state.discordError || (state.discordConfigured ? 'conectando' : 'aguardando token')) +
     ' · Google Drive: ' + (state.driveConnected ? 'autorizado' : 'aguardando autorização');
-  element('discord-dark-state').textContent = state.discordDarkConnected ? '· conectada' :
-    state.discordDarkError || (state.discordDarkConfigured ? '· conectando' : '· aguardando token');
-  element('remove-discord-dark').hidden = !state.discordDarkConfigured;
+  renderDiscordBots(state.discordBots);
   element('folder').hidden = !state.folderId;
   if (state.folderId) element('folder').href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(state.folderId);
   selectedDriveAccount = state.recordingDriveAccount || 'server-google-primary';
@@ -128,19 +126,119 @@ on('save-discord', async () => {
   say('Bot salvo.');
   await refresh();
 });
-on('save-discord-dark', async () => {
-  const token = input('discord-dark');
-  if (!token) throw new Error('Informe o token da PIA Dark.');
-  await api('discord', { slot: 'dark', token });
-  element('discord-dark').value = '';
+function discordElement(tag, text) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  return node;
+}
+
+function discordField(label, field) {
+  const wrapper = discordElement('label', label + ' ');
+  wrapper.append(field);
+  return wrapper;
+}
+
+function discordButton(label, action, update = true) {
+  const button = discordElement('button', label);
+  button.type = 'button';
+  button.onclick = async () => {
+    button.disabled = true;
+    say('');
+    try {
+      const result = await action();
+      if (!result) return;
+      if (update) await refresh();
+      say(update ? 'Configuração salva.' : 'O Discord confirmou o envio da mensagem.');
+    } catch (error) { say(error.message); }
+    finally { button.disabled = false; }
+  };
+  return button;
+}
+
+function renderDiscordBots(bots) {
+  const ruleEditors = [];
+  const cards = bots.map((bot) => {
+    const card = discordElement('fieldset');
+    card.append(discordElement('legend', bot.name));
+    card.append(discordElement('p', bot.connected ? 'Conectado ao Discord' : 'Aguardando conexão com o Discord'));
+    if (bot.error) card.append(discordElement('p', bot.error));
+    if (bot.inviteUrl) {
+      const invite = discordElement('a', 'Adicionar a um servidor no Discord');
+      invite.href = bot.inviteUrl;
+      invite.target = '_blank';
+      invite.rel = 'noopener';
+      card.append(invite);
+    }
+
+    const name = discordElement('input');
+    name.maxLength = 80;
+    name.value = bot.name;
+    const token = discordElement('input');
+    token.type = 'password';
+    token.autocomplete = 'new-password';
+    card.append(discordField('Nome', name), discordField('Novo token', token),
+      discordButton('Salvar bot', () => api('discord', { slot: bot.slot, name: name.value, token: token.value })));
+    if (bot.slot !== 'primary') card.append(discordButton('Remover bot', () => {
+      if (window.confirm('Remover ' + bot.name + ' e seus vínculos na PIA Server?'))
+        return api('discord', { slot: bot.slot, remove: true });
+    }));
+
+    if (bot.connected && !bot.guilds.some((guild) => guild.present)) card.append(discordElement('p', 'Este bot ainda não está em nenhum servidor.'));
+    for (const guild of bot.guilds) {
+      const group = discordElement('fieldset');
+      group.append(discordElement('legend', guild.name + ' · ' + guild.id));
+      const status = guild.ownLink ? 'Vinculado a esta conta PIA' :
+        guild.linked ? 'Vinculado a outra conta PIA' : 'Execute /bless usando este bot para vincular o servidor.';
+      group.append(discordElement('p', status));
+      if (!guild.present) group.append(discordElement('p', bot.connected ?
+        'O bot não aparece neste servidor no Discord.' : 'Aguardando conexão para verificar este servidor.'));
+      if (guild.ownLink) {
+        const channel = discordElement('input');
+        channel.inputMode = 'numeric';
+        channel.value = guild.defaultChannelId || '';
+        const config = { slot: bot.slot, guildId: guild.id };
+        channel.readOnly = !guild.present;
+        group.append(discordField('ID do canal padrão', channel));
+        if (guild.present) group.append(discordButton('Salvar canal',
+          () => api('discord/guild', { ...config, defaultChannelId: channel.value.trim() })));
+        if (guild.present && guild.defaultChannelId) group.append(discordButton('Enviar mensagem de teste', () => {
+          if (window.confirm('Enviar uma mensagem de teste pelo bot ' + bot.name + '?'))
+            return api('discord/guild/test', config);
+        }, false));
+        if (guild.rules) {
+          const editor = discordElement('fieldset');
+          editor.append(discordElement('legend', bot.name + ' · ' + guild.name));
+          const rules = discordElement('textarea');
+          rules.rows = 8;
+          rules.spellcheck = false;
+          rules.value = JSON.stringify(guild.rules, null, 2);
+          rules.readOnly = !guild.present;
+          editor.append(discordField('Regras de gravação em JSON', rules));
+          if (guild.present) editor.append(discordButton('Inserir exemplo', () => {
+              rules.value = JSON.stringify([{
+                guildId: guild.id, channelId: '', noticeChannelId: guild.defaultChannelId || '',
+                minPeople: 2, triggerUsers: [], emptySeconds: 30,
+              }], null, 2);
+            }),
+            discordButton('Salvar regras', () => api('discord/guild', { ...config, rules: JSON.parse(rules.value) })));
+          ruleEditors.push(editor);
+        }
+      }
+      card.append(group);
+    }
+    return card;
+  });
+  element('discord-bots').replaceChildren(...cards);
+  element('discord-bot-rules').replaceChildren(...ruleEditors);
+}
+
+on('refresh-discord-bots', refresh);
+on('add-discord-bot', async () => {
+  await api('discord', { slot: 'new', name: input('discord-new-name'), token: input('discord-new-token') });
+  element('discord-new-name').value = '';
+  element('discord-new-token').value = '';
   await refresh();
-  say('PIA Dark salva.');
-});
-on('remove-discord-dark', async () => {
-  if (!window.confirm('Desconectar a PIA Dark da sua conta?')) return;
-  await api('discord', { slot: 'dark', remove: true });
-  await refresh();
-  say('PIA Dark desconectada.');
+  say('Bot salvo.');
 });
 let drivePath = [];
 let drivePage = null;

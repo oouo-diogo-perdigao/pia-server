@@ -307,8 +307,10 @@ As operações de configuração são restritas a administradores do Discord.
 
 
 Uma mesma comunidade Discord pode vincular mais de um bot. Cadastre cada
-bot em **Conectores → Discord** no PIA Server e execute `/bless` pelo
-bot correspondente. A PIA e a PIA Dark podem ser conectadas na mesma conta e
+bot em **Conectores → Discord** na PIA Server. Cadastre cada bot com nome e token,
+use **Adicionar a um servidor no Discord** e execute `/bless` pelo bot
+correspondente. A lista mostra a conexão de cada bot e seus servidores. Bots
+como a PIA e a PIA Darth podem ser conectados na mesma conta e
 ter vínculos e permissões independentes. Cada bot grava uma sala por vez por
 servidor. Dois bots podem gravar salas diferentes ao mesmo tempo.
 
@@ -359,9 +361,18 @@ pode parar a própria gravação. O painel de uma gravação manual aparece no c
 do comando, com fallback para o canal de aviso. O Autorecord usa o canal de
 aviso configurado.
 
-A gravação avisa após cinco minutos sem áudio e termina após dez minutos de
-silêncio. A captação de som reinicia a contagem. O campo legado `emptySeconds`
-continua aceito nas regras, e o encerramento segue o tempo de silêncio.
+Em **Conectores → Discord**, cada servidor vinculado à conta pode ter seu
+próprio canal padrão por bot. O painel permite enviar uma mensagem de teste
+nesse canal. Em **Gravações**, as regras da PIA principal aparecem junto às
+dos bots adicionais, agrupadas por bot e servidor. As regras existentes dos
+servidores da PIA Darth são copiadas ao migrar seu cadastro.
+
+A gravação termina assim que o canal de voz fica sem participantes humanos.
+Com um participante, ela termina após dois minutos nessa condição. A volta
+de um segundo participante reinicia a contagem. Bots não contam como
+participantes. A gravação também avisa após cinco minutos sem áudio e termina
+após dez minutos de silêncio. O campo legado `emptySeconds` continua aceito
+no JSON.
 
 A publica��o conecta ao WireGuard e usa os secrets WG_CONFIG_DEV, WG_CONFIG_PROD,
 REGISTRY_USER e REGISTRY_PASSWORD. O registry � acess�vel pela VPN.
