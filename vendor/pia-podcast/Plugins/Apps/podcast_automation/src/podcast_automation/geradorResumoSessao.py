@@ -70,6 +70,7 @@ class GeradorResumoSessao:
         caminho_base = os.path.splitext(self.roteiro_path)[0]
         self.resumo_json_path = caminho_base + ".resumo.json"
         self.resumo_path = self.resumo_json_path
+        self.sugestoes_titulo: list[str] = []
 
         self.llm_provider, self.llm_model = self._ler_modelo_configurado()
         self.client = PiaClient(
@@ -181,7 +182,12 @@ class GeradorResumoSessao:
 
         return f"""Voce e um redator especializado em resumir sessoes de RPG de mesa.
 
-    Analise a transcricao e produza os tres campos solicitados em portugues do Brasil.
+    Analise a transcrição e retorne um objeto JSON em português do Brasil com
+    "nome_sessao", "resumo_rapido", "resumo_completo" e "sugestoes_titulo".
+    Use "nome_sessao" para o título principal e "sugestoes_titulo" para uma lista
+    de três títulos alternativos distintos entre si e do principal, com até 100 caracteres cada.
+    Os campos obrigatórios estão listados ao fim da mensagem. Inclua também
+    "sugestoes_titulo" no mesmo objeto JSON.
 
     Contexto:
     - Campanha: {self.campanha}
@@ -232,11 +238,11 @@ class GeradorResumoSessao:
                 f"Resumo não gerado: {detalhe} Reconecte em Configurações > Inteligência artificial e processe de novo."
             ) from erro
 
-    def validar_dados(self, dados: dict[str, Any]) -> dict[str, str]:
+    def validar_dados(self, dados: dict[str, Any]) -> dict[str, str | list[str]]:
         if not isinstance(dados, dict):
             raise ValueError("A resposta da API não é um objeto JSON.")
 
-        resultado: dict[str, str] = {}
+        resultado: dict[str, str | list[str]] = {}
 
         for campo in self.CAMPOS_OBRIGATORIOS:
             valor = dados.get(campo)
@@ -262,6 +268,21 @@ class GeradorResumoSessao:
 
         resultado["resumo_completo"] = "\n\n".join(paragrafos)
 
+        alternativas = dados.get("sugestoes_titulo")
+        if isinstance(alternativas, list):
+            vistos = {" ".join(dados["nome_sessao"].split()).casefold()}
+            sugestoes = []
+            for valor in alternativas:
+                if not isinstance(valor, str):
+                    continue
+                titulo = " ".join(valor.split())[:100].rstrip()
+                if titulo and titulo.casefold() not in vistos:
+                    sugestoes.append(titulo)
+                    vistos.add(titulo.casefold())
+                if len(sugestoes) == 3:
+                    break
+            resultado["sugestoes_titulo"] = sugestoes
+
         return resultado
 
     def metadados_sessao(self) -> dict[str, str]:
@@ -273,13 +294,16 @@ class GeradorResumoSessao:
             "Ouvintes": self.ouvintes,
         }
 
-    def completar_dados(self, dados: dict[str, str]) -> dict[str, str]:
+    def completar_dados(
+        self, dados: dict[str, str | list[str]]
+    ) -> dict[str, str | list[str]]:
+        self.sugestoes_titulo = list(dados.get("sugestoes_titulo") or [])
         return {
             **dados,
             **self.metadados_sessao(),
         }
 
-    def gravar_json(self, dados: dict[str, str]) -> None:
+    def gravar_json(self, dados: dict[str, str | list[str]]) -> None:
         caminho = Path(self.resumo_json_path)
         caminho.parent.mkdir(parents=True, exist_ok=True)
         caminho.write_text(
