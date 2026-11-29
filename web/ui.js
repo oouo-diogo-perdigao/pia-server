@@ -1182,6 +1182,7 @@ function secretField(field, toggle, label, load, { showWhenEditing = false, isAc
   let revealed = '';
   let version = 0;
   let hasSecret = false;
+  let loading = false;
 
   function visibility(visible) {
     const title = (visible ? 'Ocultar ' : 'Mostrar ') + label;
@@ -1191,9 +1192,16 @@ function secretField(field, toggle, label, load, { showWhenEditing = false, isAc
     field.type = visible ? 'text' : 'password';
   }
 
+  function setLoading(value) {
+    loading = value;
+    // O botão permanece focável enquanto novas ativações são bloqueadas.
+    if (loading) toggle.setAttribute('aria-disabled', 'true');
+    else toggle.removeAttribute('aria-disabled');
+  }
+
   function hide() {
     version++;
-    toggle.disabled = false;
+    setLoading(false);
     if (status) status.textContent = '';
     if (field.value === revealed) field.value = '';
     revealed = '';
@@ -1208,7 +1216,7 @@ function secretField(field, toggle, label, load, { showWhenEditing = false, isAc
   updateToggle();
 
   toggle.onclick = async () => {
-    if (!isActive() || toggle.disabled) return;
+    if (!isActive() || loading) return;
     if (field.type === 'text') {
       hide();
       updateToggle();
@@ -1217,7 +1225,7 @@ function secretField(field, toggle, label, load, { showWhenEditing = false, isAc
     if (field.value || !load) return visibility(true);
     if (!hasSecret) return;
     const request = ++version;
-    toggle.disabled = true;
+    setLoading(true);
     if (status) status.textContent = 'Carregando token…';
     try {
       const secret = await load();
@@ -1235,14 +1243,14 @@ function secretField(field, toggle, label, load, { showWhenEditing = false, isAc
         else say(error.message);
       }
     } finally {
-      if (request === version) toggle.disabled = false;
+      if (request === version) setLoading(false);
     }
   };
   field.addEventListener('input', () => {
     if (status) status.textContent = '';
-    if (toggle.disabled) {
+    if (loading) {
       version++;
-      toggle.disabled = false;
+      setLoading(false);
     }
     if (!hasSecret && showWhenEditing && !field.value) visibility(false);
     updateToggle();

@@ -14,7 +14,11 @@ const noticeChannelId = '100000000000000003';
 const roleId = '100000000000000004';
 
 class Element {
-  constructor(tag) { this.tag = tag; }
+  constructor(tag, focusState) {
+    this.tag = tag;
+    this.focusState = focusState;
+  }
+  #disabled = false;
   attributes = new Map();
   listeners = new Map();
   children = [];
@@ -29,16 +33,27 @@ class Element {
   getAttribute(key) { return this.attributes.get(key); }
   removeAttribute(key) { this.attributes.delete(key); }
   addEventListener(event, listener) { this.listeners.set(event, listener); }
-  focus() { this.focused = true; }
+  get disabled() { return this.#disabled; }
+  set disabled(value) {
+    this.#disabled = value;
+    if (value && this.focusState.active === this) this.focusState.active = null;
+  }
+  focus() {
+    if (!this.disabled) this.focusState.active = this;
+  }
   showModal() { this.open = true; }
   close(value = '') { this.open = false; this.returnValue = value; this.onclose?.(); }
-  click() { return this.onclick?.({ currentTarget: this }); }
+  click() {
+    if (!this.disabled) return this.onclick?.({ currentTarget: this });
+  }
   change(value) { this.value = value; this.listeners.get('input')?.(); }
 }
 
 function simulate(handler, status = {}) {
+  const focus = { active: null };
+  const makeElement = (tag) => new Element(tag, focus);
   const nodes = new Map(Array.from(html.matchAll(/<(\w+)[^>]*?\bid="([^"]+)"[^>]*>/g), ([markup, tag, id]) => {
-    const node = new Element(tag);
+    const node = makeElement(tag);
     node.type = markup.match(/\btype="([^"]+)"/)?.[1] || '';
     return [id, node];
   }));
@@ -46,9 +61,9 @@ function simulate(handler, status = {}) {
     assert.ok(nodes.has(id), 'Controle desconhecido: ' + id);
     return nodes.get(id);
   };
-  element('icon-eye-template').content = { cloneNode: () => new Element('svg') };
-  const connectors = ['google', 'discord', 'taverns'].map((connector) => Object.assign(new Element('button'), { dataset: { connector } }));
-  const links = ['recordings', 'connectors'].map((page) => Object.assign(new Element('a'), { hash: '#' + page }));
+  element('icon-eye-template').content = { cloneNode: () => makeElement('svg') };
+  const connectors = ['google', 'discord', 'taverns'].map((connector) => Object.assign(makeElement('button'), { dataset: { connector } }));
+  const links = ['recordings', 'connectors'].map((page) => Object.assign(makeElement('a'), { hash: '#' + page }));
   const location = { hash: '#connectors' };
   const requests = [];
   const state = { email: 'qa@example.test', recordings: [], ...status };
@@ -65,12 +80,12 @@ function simulate(handler, status = {}) {
     fetch: api, location, URLSearchParams, Option: class { constructor(text, value) { this.text = text; this.value = value; } },
     window: { addEventListener() {}, confirm: () => true },
     document: {
-      getElementById: element, createElement: (tag) => new Element(tag), addEventListener() {}, querySelector: () => null,
+      getElementById: element, createElement: makeElement, addEventListener() {}, querySelector: () => null,
       querySelectorAll: (selector) => selector === '[data-connector]' ? connectors : selector.startsWith('aside ') ? links : [],
     },
     globalThis: { __PIA_UI_TEST__: true },
   });
-  return { ui, element, location, select: (name) => connectors.find((node) => node.dataset.connector === name).click(), requests, state, connectorState };
+  return { ui, element, location, select: (name) => connectors.find((node) => node.dataset.connector === name).click(), requests, state, connectorState, focus };
 }
 
 function find(node, predicate) {
@@ -204,6 +219,135 @@ test('revela tokens por slot e pelo Taverns; preserva digitação e não reenvia
   assert.equal(page.requests.length, requestsBefore);
 });
 
+test('revelação assíncrona no Discord mantém foco e bloqueia uma segunda consulta', async () => {
+  const response = deferred();
+  const page = simulate((path) => {
+    if (path === 'connectors/bot-credential') return response.promise;
+  }, { discordBots: [bot('primary', 'Bot A'), bot('dark', 'Bot B')] });
+  page.select('discord');
+  await page.ui.refresh();
+  const [first, second] = page.element('discord-bots').children;
+  const toggle = eye(first);
+  toggle.focus();
+
+  const revealing = toggle.click();
+  assert.equal(page.focus.active, toggle);
+  assert.equal(toggle.disabled, false);
+  assert.equal(toggle.getAttribute('aria-disabled'), 'true');
+  assert.equal(tokenInput(first).type, 'password');
+  await toggle.click();
+  assert.equal(page.requests.filter(({ path }) => path === 'connectors/bot-credential').length, 1);
+
+  response.resolve({ token: 'fictício-bot-a' });
+  await revealing;
+  assert.equal(page.focus.active, toggle);
+  assert.equal(toggle.getAttribute('aria-disabled'), undefined);
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(tokenInput(first).value, 'fictício-bot-a');
+  assert.equal(tokenInput(second).value, '');
+
+  await toggle.click();
+  assert.equal(page.focus.active, toggle);
+  assert.equal(tokenInput(first).type, 'password');
+  assert.equal(tokenInput(first).value, '');
+});
+
+test('erro assíncrono no Taverns mantém mascaramento, foco e possibilidade de tentar de novo', async () => {
+  let response = deferred();
+  const page = simulate((path) => {
+    if (path === 'connectors/bot-credential') return response.promise;
+  });
+  page.select('taverns');
+  await page.ui.refreshConnectors();
+  const toggle = page.element('taverns-reveal');
+  const token = page.element('taverns-token');
+  const status = page.element('taverns-token-status');
+  toggle.focus();
+  const failing = toggle.click();
+  assert.equal(page.focus.active, toggle);
+  assert.match(status.textContent, /Carregando token/);
+  response.resolve({ error: 'resposta fictícia indisponível' });
+  await failing;
+  assert.equal(page.focus.active, toggle);
+  assert.equal(toggle.getAttribute('aria-disabled'), undefined);
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  assert.equal(token.type, 'password');
+  assert.equal(token.value, '');
+  assert.match(status.textContent, /Não foi possível mostrar o token/);
+
+  response = deferred();
+  const retry = toggle.click();
+  const save = page.element('taverns-save');
+  save.focus();
+  response.resolve({ token: 'fictício-taverns' });
+  await retry;
+  assert.equal(page.focus.active, save);
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(token.value, 'fictício-taverns');
+  assert.equal(status.textContent, '');
+});
+
+test('editar o campo durante a consulta cancela a revelação anterior sem limpar o estado da nova consulta', async () => {
+  let response = deferred();
+  const page = simulate((path) => {
+    if (path === 'connectors/bot-credential') return response.promise;
+  }, { discordBots: [bot('primary', 'Bot A')] });
+  page.select('discord');
+  await page.ui.refresh();
+  const [card] = page.element('discord-bots').children;
+  const toggle = eye(card);
+  const token = tokenInput(card);
+  const firstResponse = response;
+  const firstReveal = toggle.click();
+  token.change('fictício-editado');
+  assert.equal(toggle.getAttribute('aria-disabled'), undefined);
+  assert.equal(token.type, 'password');
+  assert.equal(token.value, 'fictício-editado');
+
+  token.change('');
+  response = deferred();
+  const secondReveal = toggle.click();
+  firstResponse.resolve({ token: 'fictício-desatualizado' });
+  await firstReveal;
+  assert.equal(toggle.getAttribute('aria-disabled'), 'true');
+  assert.equal(token.value, '');
+  assert.equal(token.type, 'password');
+  response.resolve({ token: 'fictício-atual' });
+  await secondReveal;
+  assert.equal(toggle.getAttribute('aria-disabled'), undefined);
+  assert.equal(token.value, 'fictício-atual');
+});
+
+test('resposta pendente do Discord não afeta foco nem token quando o card é removido', async () => {
+  const response = deferred();
+  const page = simulate((path, data) => {
+    if (path === 'connectors/bot-credential') return response.promise;
+    if (path === 'discord' && data.remove) page.state.discordBots.shift();
+  }, { discordBots: [bot('primary', 'Bot A'), bot('dark', 'Bot B')] });
+  page.select('discord');
+  await page.ui.refresh();
+  const [first] = page.element('discord-bots').children;
+  const oldToggle = eye(first);
+  oldToggle.focus();
+  const revealing = oldToggle.click();
+  const removing = button(first, 'Remover bot').click();
+  page.element('discord-confirm').close('confirm');
+  await removing;
+  const [remaining] = page.element('discord-bots').children;
+  const remainingToggle = eye(remaining);
+  remainingToggle.focus();
+  assert.match(remaining.textContent, /Bot B/);
+
+  response.resolve({ token: 'fictício-bot-removido' });
+  await revealing;
+  assert.equal(page.focus.active, remainingToggle);
+  assert.equal(oldToggle.getAttribute('aria-disabled'), undefined);
+  assert.equal(oldToggle.getAttribute('aria-pressed'), 'false');
+  assert.equal(tokenInput(first).value, '');
+  assert.equal(tokenInput(remaining).value, '');
+  assert.equal(tokenInput(remaining).type, 'password');
+});
+
 test('respostas atrasadas de tokens são descartadas ao trocar de conector, navegar ou atualizar os cards', async () => {
   const pending = [];
   const page = simulate((path) => {
@@ -214,12 +358,16 @@ test('respostas atrasadas de tokens são descartadas ao trocar de conector, nave
   await page.ui.refreshConnectors();
   let [first, second] = page.element('discord-bots').children;
   pending.push(deferred());
+  eye(first).focus();
   const revealFirst = eye(first).click();
-  assert.equal(eye(first).disabled, true);
+  assert.equal(eye(first).getAttribute('aria-disabled'), 'true');
   page.select('taverns');
+  page.element('taverns-reveal').focus();
   pending[0].resolve({ token: 'atrasado-discord' });
   await revealFirst;
   assert.equal(tokenInput(first).value, '');
+  assert.equal(tokenInput(first).type, 'password');
+  assert.equal(page.focus.active, page.element('taverns-reveal'));
 
   pending.push(deferred());
   const revealTaverns = page.element('taverns-reveal').click();
