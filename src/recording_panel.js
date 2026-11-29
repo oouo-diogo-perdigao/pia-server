@@ -5,15 +5,15 @@ import { textoJuridico } from './legal.js';
 import { read } from './state.js';
 import {
   MAX_OPTION_LENGTH,
-  MAX_POLL_OPTIONS,
   addRecordingPollOption,
   closeRecordingPoll,
   getPersistedPollWinner,
   isPollOpen,
   openRecordingPoll,
-  optionVoteCount,
   recordingMetaPath,
   restoreRecordingPoll,
+  suggestedPollOptions,
+  toggleRecordingSeasonEnd,
   voteRecordingPoll,
 } from './recording_poll.js';
 import { ActionRowBuilder, ButtonStyle, ComponentType, ModalBuilder, PermissionFlagsBits, Routes,
@@ -21,7 +21,7 @@ import { ActionRowBuilder, ButtonStyle, ComponentType, ModalBuilder, PermissionF
 
 export const editWindowMs = 30 * 60 * 1000;
 const maxNotes = 50;
-const componentId = /^pia-rec:(stop|note|title|season):([a-f0-9-]{36})$/;
+const componentId = /^pia-rec:(stop|note|season):([a-f0-9-]{36})$/;
 const pollComponentId = /^pia-poll:(vote|add):([a-f0-9-]{36})(?::([a-z0-9-]+))?$/;
 const timestamp = (date) => '<t:' + Math.floor(Date.parse(date) / 1000) + ':t>';
 const relativeTimestamp = (date) => '<t:' + Math.floor(Date.parse(date) / 1000) + ':R>';
@@ -42,83 +42,99 @@ export function trainingNotice(publicOrigin = origin) {
   return textoJuridico('AVISO_GRAVACAO_DISCORD') + '\nPolítica de Privacidade: ' + new URL(publicOrigin).origin + '/privacidade';
 }
 
-function formatVotes(count, initialSystemOnly = false) {
-  if (initialSystemOnly) return '1 voto inicial';
-  return count === 1 ? '1 voto' : count + ' votos';
+const seasonLabel = (meta) => meta.seasonEnd === true ? 'Temporada encerrada' : 'Manter temporada';
+
+function canEditSeason(meta, now) {
+  if (meta.publication || meta.processing?.status === 'skipped') return false;
+  if (meta.poll) return isPollOpen(meta.poll, now);
+  return meta.state === 'recording' || Boolean(meta.processing) ||
+    (meta.processingMode === 'server' && ['queued', 'uploaded'].includes(meta.state)) || editableRecording(meta, now);
 }
 
-export function formatPollButtonLabel(index, label, votes) {
+function button(custom_id, label, style, disabled = false) {
+  return { type: ComponentType.Button, custom_id, label, style, disabled };
+}
+
+const row = (components) => ({ type: ComponentType.ActionRow, components });
+const seasonButton = (meta) => button('pia-rec:season:' + meta.id, seasonLabel(meta), ButtonStyle.Secondary);
+
+export function formatPollButtonLabel(index, label) {
   const prefix = index + '. ';
-  const suffix = ' (' + votes + ')';
-  const maxName = Math.max(1, 80 - prefix.length - suffix.length);
-  const short = label.length > maxName ? label.slice(0, Math.max(1, maxName - 1)).trimEnd() + '…' : label;
-  return prefix + short + suffix;
-}
-
-function pollOptionFields(options, heading = 'Opções') {
-  const lines = options.map((option, index) => {
-    const count = optionVoteCount(option);
-    const initialSystemOnly = Boolean(option.initialSystemVote && (!option.voters || option.voters.length === 0));
-    const kindLabel = option.kind === 'custom' ? 'Personalizada' : 'Sugerida';
-    return '**' + (index + 1) + '.** ' + escapeMarkdown(option.label) + ' — ' + kindLabel + ' · ' + formatVotes(count, initialSystemOnly);
-  });
-  const chunks = [];
-  let current = '';
-  for (const line of lines) {
-    const next = current ? current + '\n' + line : line;
-    if (next.length > 1024 && current) {
-      chunks.push(current);
-      current = line;
-    } else {
-      current = next;
+  const maxName = 80 - prefix.length;
+  let short = label;
+  if (label.length > maxName) {
+    short = '';
+    for (const character of label) {
+      if (short.length + character.length >= maxName) break;
+      short += character;
     }
+    short = short.trimEnd() + '…';
   }
-  if (current) chunks.push(current);
-  return chunks.map((value, idx) => ({
-    name: chunks.length > 1 ? heading + ' (' + (idx + 1) + '/' + chunks.length + ')' : heading,
-    value,
-  }));
+  return prefix + short;
 }
 
-function pollActionRows(meta, poll, expired) {
-  const rows = [];
-  const options = (poll.options || []).slice(0, MAX_POLL_OPTIONS);
-  for (let i = 0; i < options.length; i += 5) {
-    const slice = options.slice(i, i + 5);
-    rows.push({
-      type: ComponentType.ActionRow,
-      components: slice.map((option, offset) => ({
-        type: ComponentType.Button,
-        custom_id: 'pia-poll:vote:' + meta.id + ':' + option.id,
-        label: formatPollButtonLabel(i + offset + 1, option.label, optionVoteCount(option)),
-        style: ButtonStyle.Secondary,
-        disabled: expired,
-      })),
+const progressStages = [
+  ['extract', 'Preparação e extração dos áudios'],
+  ['mix', 'Junção dos áudios'],
+  ['compile', 'Remoção de silêncio e compilação'],
+  ['transcribe', 'Transcrição e legendas'],
+  ['summary', 'Resumos e sugestões de nome'],
+];
+const progressStates = {
+  completed: '✅ Concluída', current: '🔄 Em andamento', pending: '⏳ Aguardando', failed: '❌ Falhou',
+};
+const escape = (value) => escapeMarkdown(String(value));
+const resultWithDir = (result, dir) => ({ ...result, dir });
+const closedMessage = 'Esta enquete já foi encerrada. A sessão já está sendo publicada ou foi publicada.';
+
+function progressText(processing) {
+  const data = processing.progress || {};
+  return progressStages.map(([key, title]) => {
+    const state = processing.stages?.[key] || 'pending';
+    const details = [];
+    if (key === processing.phase) {
+      if (data.label || processing.stage) details.push(escape(data.label || processing.stage));
+      if (key === 'transcribe' && Number.isInteger(data.completed) && data.total > 0) {
+        details.push(data.completed + '/' + data.total + ' faixas');
+      }
+      if (key === 'transcribe' && Number.isInteger(data.participantsCompleted) && data.participantsTotal > 0) {
+        details.push(data.participantsCompleted + '/' + data.participantsTotal + ' participantes');
+      }
+      if (Number.isFinite(data.percent)) details.push(Math.round(data.percent) + '%');
+      if (key === 'transcribe' && data.participant) details.push(escape(data.participant));
+    }
+    return (progressStates[state] || progressStates.pending) + ' · **' + title + '**' + (details.length ? ' · ' + details.join(' · ') : '');
+  }).join('\n').slice(0, 1024);
+}
+
+function publicationFields(meta) {
+  const publication = meta.publication;
+  if (publication?.status === 'published') {
+    const fields = [];
+    if (publication.announced === false) fields.push({ name: 'Anúncio',
+      value: 'Sessão publicada, mas não foi possível enviar o anúncio no canal.' });
+    if (publication.announced === null) fields.push({ name: 'Anúncio', value: 'Envio do anúncio no canal não confirmado.' });
+    const links = Object.entries(publication.links || {}).flatMap(([label, value]) => {
+      try {
+        const url = new URL(value);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return [];
+        return ['[' + escape(label) + '](<' + url.href + '>)'];
+      } catch { return []; }
     });
+    for (const link of links.filter((item) => item.length <= 1024)) {
+      const last = fields.at(-1);
+      const combined = last?.name === 'Links' ? last.value + ' · ' + link : null;
+      if (combined && combined.length <= 1024) last.value = combined;
+      else fields.push({ name: 'Links', value: link });
+    }
+    return { title: 'Sessão publicada', color: 0x57f287, fields };
   }
-  rows.push({
-    type: ComponentType.ActionRow,
-    components: [{
-      type: ComponentType.Button,
-      custom_id: 'pia-poll:add:' + meta.id,
-      label: 'Enviar opção personalizada',
-      style: ButtonStyle.Primary,
-      disabled: expired,
-    }],
-  });
-  return rows;
-}
-
-function publicationStatusText(publication) {
-  if (!publication) return null;
-  if (publication.status === 'publishing') return 'Publicação em andamento';
-  if (publication.status === 'published') {
-    return publication.announced === false ? 'Publicado; anúncio no Discord não confirmado' : 'Publicado';
+  if (publication?.status === 'failed') {
+    return { title: 'Não foi possível publicar a sessão.', color: 0xed4245, fields: [{
+      name: 'Publicação', value: 'O nome escolhido foi preservado. Verifique a configuração de publicação e consulte os registros.',
+    }] };
   }
-  if (publication.status === 'failed') {
-    return 'Não foi possível concluir a publicação\nO nome escolhido foi mantido. A publicação ainda não foi confirmada.';
-  }
-  return null;
+  return { title: 'Publicando sessão…', color: 0x5865f2, fields: [] };
 }
 
 export function canParticipateInPoll(interaction, meta) {
@@ -135,124 +151,113 @@ export function canParticipateInPoll(interaction, meta) {
 
 export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = origin) {
   const active = meta.state === 'recording';
+  const canToggleSeason = canEditSeason(meta, now);
+  const fields = [
+    { name: 'ID da gravação', value: meta.id ? '`' + meta.id + '`' : 'Não informado' },
+    { name: 'Canal', value: meta.channelId ? '<#' + meta.channelId + '>' : 'Não informado', inline: true },
+    { name: 'Início', value: Number.isFinite(Date.parse(meta.startedAt)) ? timestamp(meta.startedAt) : 'Não informado', inline: true },
+    { name: 'Iniciada por', value: meta.requester ? '<@' + meta.requester + '>' : 'Autorecord', inline: true },
+  ];
   const members = Object.entries(meta.members || {});
   const visible = members.sort(([, a], [, b]) => Number(Boolean(a.leftAt)) - Number(Boolean(b.leftAt))).slice(0, 12);
-  const notes = meta.notes || [];
-  const participants = visible.map(([id, member]) => '<@' + id + '> · entrou ' + timestamp(member.joinedAt) +
+  const participants = visible.map(([id, member]) => '<@' + id + '>' +
+    (member.joinedAt ? ' · entrou ' + timestamp(member.joinedAt) : '') +
     (member.leftAt ? ' · saiu ' + timestamp(member.leftAt) : ''));
   if (members.length > visible.length) participants.push('+' + (members.length - visible.length) + ' participantes');
-  const fields = [
-    { name: 'ID da gravação', value: '`' + meta.id + '`' },
-    { name: 'Canal', value: '<#' + meta.channelId + '>', inline: true },
-    { name: 'Início', value: timestamp(meta.startedAt), inline: true },
-    { name: 'Iniciada por', value: meta.requester ? '<@' + meta.requester + '>' : 'Autorecord', inline: true },
-    { name: 'Participantes · ' + members.filter(([, member]) => !member.leftAt).length + (active ? ' no canal' : ' ao encerrar'),
-      value: participants.join('\n') || 'Nenhum participante no canal.' },
-  ];
+  fields.push({ name: 'Participantes · ' + members.filter(([, member]) => !member.leftAt).length + (active ? ' no canal' : ' ao encerrar'),
+    value: participants.join('\n') || 'Nenhum participante informado.' });
 
-  const hasPoll = !active && Boolean(meta.poll);
-  const hasProcessing = !active && !hasPoll && Boolean(meta.processing);
+  const measured = ping || meta.latency;
+  const latency = [['Voz', measured?.udp], ['WebSocket', measured?.ws]]
+    .filter(([, value]) => Number.isFinite(value) && value >= 0)
+    .map(([type, value]) => type + ': ' + Math.round(value) + ' ms');
+  if (active || latency.length) fields.push({ name: 'Latência', value: latency.join(' · ') || 'Aguardando medição.' });
+  fields.push({ name: 'Privacidade', value: trainingNotice(publicOrigin) });
+  if (!active) {
+    fields.push({ name: 'Encerrada por', value: meta.stoppedBy ? actor(meta.stoppedBy) : 'Não informado', inline: true },
+      { name: 'Duração total', value: Number.isFinite(meta.durationMs) ? duration(meta.durationMs) : 'Não informado', inline: true });
+    if (meta.note) fields.push({ name: 'Motivo', value: meta.note.slice(0, 1024) });
+  }
+
+  fields.push({ name: 'Temporada', value: seasonLabel(meta) });
+  if (canToggleSeason) fields.push({ name: 'Alterar temporada', value: 'Clique para alterar o estado da temporada.' });
+  const notes = meta.notes || [];
+  fields.push({ name: notes.length ? 'Notas · ' + notes.length : 'Notas',
+    value: notes.length ? notes.slice(-2).map((note) => '`' + duration(note.offsetMs) + '` ' +
+      escape(note.text.replace(/\s+/g, ' ').slice(0, 140))).join('\n') : 'Nenhuma nota adicionada.' });
+
+  let title;
+  let color;
+  let description;
+  let components = canToggleSeason ? [row([seasonButton(meta)])] : [];
 
   if (active) {
-    const values = [['Voz', ping?.udp], ['WebSocket', ping?.ws]]
-      .filter(([, value]) => Number.isFinite(value) && value >= 0)
-      .map(([type, value]) => type + ': ' + Math.round(value) + ' ms');
-    fields.push({ name: 'Latência', value: values.join(' · ') || 'Aguardando medição.' });
-    fields.push({ name: 'Privacidade', value: trainingNotice(publicOrigin) });
-  } else {
-    fields.push({ name: 'Encerrada por', value: actor(meta.stoppedBy), inline: true },
-      { name: 'Duração total', value: duration(meta.durationMs || 0), inline: true });
-    if (meta.note) fields.push({ name: 'Motivo', value: meta.note });
-    if (!hasPoll && !hasProcessing && meta.sessionTitle) fields.push({ name: 'Nome da sessão', value: escapeMarkdown(meta.sessionTitle) });
-    if (meta.seasonEnd) fields.push({ name: 'Temporada', value: 'Última sessão da temporada.' });
-    if (!hasPoll && !hasProcessing && editableRecording(meta, now)) fields.push({ name: 'Editar até', value: timestamp(meta.editUntil) });
-  }
-
-  if (notes.length) fields.push({ name: 'Notas · ' + notes.length,
-    value: notes.slice(-2).map((note) => '`' + duration(note.offsetMs) + '` ' +
-      escapeMarkdown(note.text.replace(/\s+/g, ' ').slice(0, 140))).join('\n') });
-
-  if (hasProcessing) {
-    const failed = meta.processing.status === 'failed';
-    if (meta.processing.status === 'skipped') {
-      fields.push({ name: 'Processamento', value: 'A gravação ficou abaixo da duração mínima e não foi publicada.' });
-    } else if (failed) {
-      const details = ['A sessão ainda não foi publicada e a enquete não foi aberta.'];
-      if (Array.isArray(meta.processing.missingConfig) && meta.processing.missingConfig.length) {
-        details.push('Para processar no servidor, configure ' + meta.processing.missingConfig.join(' e ') + '.');
-      }
-      if (meta.processing.error) details.push(escapeMarkdown(String(meta.processing.error)));
-      fields.push({ name: 'Processamento', value: details.join('\n') });
+    title = 'Gravação em andamento';
+    color = 0xed4245;
+    description = 'A gravação está ativa.';
+    components = [row([
+      button('pia-rec:stop:' + meta.id, 'Parar gravação', ButtonStyle.Danger),
+      button('pia-rec:note:' + meta.id, 'Adicionar nota', ButtonStyle.Secondary),
+      seasonButton(meta),
+    ])];
+  } else if (meta.poll?.status === 'closed' || meta.publication) {
+    const publication = publicationFields(meta);
+    ({ title, color } = publication);
+    const winner = meta.publication?.winnerTitle || meta.poll?.winner?.label;
+    if (winner) fields.push({ name: meta.publication?.status === 'published' ? 'Nome' : 'Nome escolhido', value: escape(winner) });
+    fields.push(...publication.fields);
+    components = [];
+  } else if (meta.poll) {
+    title = 'Escolha o nome da sessão';
+    color = 0x5865f2;
+    description = 'O primeiro voto em uma sugestão ou o envio de um nome personalizado encerra a enquete e inicia imediatamente a publicação da sessão.';
+    const expired = !isPollOpen(meta.poll, now);
+    if (meta.poll.endsAt && Number.isFinite(Date.parse(meta.poll.endsAt))) {
+      fields.push({ name: 'Encerramento', value: 'Encerra ' + relativeTimestamp(meta.poll.endsAt) + ' (' + timestamp(meta.poll.endsAt) + ')' });
+    }
+    const options = suggestedPollOptions(meta.poll);
+    if (options.length) {
+      fields.push({ name: 'Sugestões', value: options.map(({ label }, index) => '**' + (index + 1) + '.** ' + escape(label)).join('\n') });
+    }
+    components = [
+      ...(options.length ? [row(options.map((option, index) => button('pia-poll:vote:' + meta.id + ':' + option.id,
+        formatPollButtonLabel(index + 1, option.label), ButtonStyle.Secondary, expired)))] : []),
+      row([button('pia-poll:add:' + meta.id, '4. Nome personalizado', ButtonStyle.Primary, expired),
+        ...(canToggleSeason ? [seasonButton(meta)] : [])]),
+    ];
+  } else if (meta.processing?.status === 'waiting') {
+    title = 'Aguardando processamento';
+    color = 0x5865f2;
+    description = meta.processing.waitingReason === 'previous_publication' ?
+      'Aguardando a publicação da sessão anterior para definir a temporada.' :
+      'Aguardando o término de outras gravações ativas no servidor. O processamento começará automaticamente.';
+  } else if (meta.processing) {
+    const processing = meta.processing;
+    color = 0x5865f2;
+    title = 'Processando sessão';
+    if (processing.status === 'failed') {
+      title = 'Não foi possível concluir o processamento';
+      color = 0xed4245;
+      const missing = processing.missingConfig;
+      fields.push({ name: 'Processamento', value: Array.isArray(missing) && missing.length ?
+        'Para processar no servidor, configure ' + missing.join(' e ') + '.' :
+        'Não foi possível concluir o processamento. Consulte os detalhes e tente novamente quando a opção estiver disponível.' });
+    }
+    if (processing.status === 'skipped') {
+      title = 'Gravação abaixo da duração mínima';
+      description = 'A gravação ficou abaixo da duração mínima e não foi publicada.';
     } else {
-      const stage = escapeMarkdown(String(meta.processing.stage || 'Preparando enquete…'));
-      fields.push({ name: 'Processamento', value: 'Etapa atual: ' + stage + '. A publicação e a enquete ainda não começaram.' });
+      fields.push({ name: 'Progresso do processamento', value: progressText(processing) });
     }
-    if (meta.sessionTitle) fields.push({ name: 'Nome informado', value: escapeMarkdown(meta.sessionTitle) });
-    return {
-      embeds: [{
-        title: meta.processing.status === 'skipped' ? 'Gravação abaixo da duração mínima' :
-          failed ? 'Não foi possível processar a sessão' : '⚙️ Processando sessão no servidor',
-        color: failed ? 0xed4245 : 0x5865f2,
-        fields,
-      }],
-      components: [],
-      allowed_mentions: { parse: [] },
-    };
+  } else {
+    title = 'Gravação encerrada';
+    color = 0x7652c6;
+    if (meta.sessionTitle) fields.push({ name: 'Nome da sessão', value: escape(meta.sessionTitle) });
+    if (editableRecording(meta, now)) fields.push({ name: 'Editar até', value: timestamp(meta.editUntil) });
   }
 
-  if (hasPoll) {
-    const poll = meta.poll;
-    if (poll.status === 'closed') {
-      const winner = poll.winner;
-      if (winner) {
-        fields.push({
-          name: 'Nome escolhido',
-          value: escapeMarkdown(winner.label) + ' · ' + formatVotes(winner.votes),
-        });
-      }
-      fields.push(...pollOptionFields(poll.options || [], 'Resultado final'));
-      const pubText = publicationStatusText(meta.publication);
-      if (pubText) fields.push({ name: 'Publicação', value: pubText });
-      return {
-        embeds: [{
-          title: 'Enquete encerrada',
-          color: meta.publication?.status === 'failed' ? 0xed4245 : 0x57f287,
-          fields,
-        }],
-        components: [],
-        allowed_mentions: { parse: [] },
-      };
-    }
-
-    const expired = !isPollOpen(poll, now);
-    fields.push({
-      name: 'Encerramento',
-      value: 'Encerra ' + relativeTimestamp(poll.endsAt) + ' (' + timestamp(poll.endsAt) + ')',
-    });
-    fields.push(...pollOptionFields(poll.options || [], 'Opções'));
-    return {
-      embeds: [{
-        title: '🗳️ Escolha o nome da sessão',
-        description: 'A sessão ainda não foi publicada no RSS. Vote em quantos nomes quiser; cada pessoa pode votar uma vez em cada nome.',
-        color: 0x5865f2,
-        fields,
-      }],
-      components: pollActionRows(meta, poll, expired),
-      allowed_mentions: { parse: [] },
-    };
-  }
-
-  const button = (action, label, style, disabled = false) =>
-    ({ type: ComponentType.Button, custom_id: 'pia-rec:' + action + ':' + meta.id, label, style, disabled });
-  const buttons = active ?
-    [button('stop', 'Parar gravação', ButtonStyle.Danger), button('note', 'Adicionar nota', ButtonStyle.Secondary),
-      ...(meta.processingMode === 'server' ? [button('title', 'Nome da sessão', ButtonStyle.Primary)] : [])] :
-    [button('title', 'Nome da sessão', ButtonStyle.Primary, !editableRecording(meta, now)),
-      button('season', meta.seasonEnd ? 'Desfazer fim da temporada' : 'Encerrar temporada',
-        ButtonStyle.Secondary, !editableRecording(meta, now))];
-  return { embeds: [{ title: active ? '🔴 Gravação em andamento' : 'Gravação encerrada',
-    color: active ? 0xed4245 : 0x7652c6, fields }],
-    components: [{ type: ComponentType.ActionRow, components: buttons }], allowed_mentions: { parse: [] } };
+  return { embeds: [{ title, color, ...(description ? { description } : {}), fields }],
+    components, allowed_mentions: { parse: [] } };
 }
 
 export class RecordingPanels {
@@ -260,18 +265,25 @@ export class RecordingPanels {
   polls = new Map();
   updates = new Map();
 
-  constructor(client, { now = Date.now, randomInt = cryptoRandomInt, onPollClosed = null } = {}) {
+  constructor(client, { now = Date.now, randomInt = cryptoRandomInt, onPollClosed = null, resolveRecording = null } = {}) {
     this.client = client;
     this.now = now;
     this.randomInt = randomInt;
     this.onPollClosed = onPollClosed;
+    this.resolveRecording = resolveRecording;
   }
 
   update(meta, ping) {
     if (!meta?.noticeChannelId || !meta?.panelMessageId) return Promise.resolve();
+    if (meta.state === 'recording' && ping) {
+      const valid = Object.fromEntries(['udp', 'ws']
+        .filter((kind) => Number.isFinite(ping[kind]) && ping[kind] >= 0).map((kind) => [kind, ping[kind]]));
+      if (Object.keys(valid).length) meta.latency = { ...meta.latency, ...valid };
+    }
+    const body = recordingPanel(meta, ping, this.now());
     const previous = this.updates.get(meta.id) || Promise.resolve();
     const current = previous.then(() => this.client.rest.patch(Routes.channelMessage(meta.noticeChannelId, meta.panelMessageId),
-      { body: recordingPanel(meta, ping, this.now()) })).catch((error) => {
+      { body })).catch((error) => {
       if (meta.panelError !== error.code) {
         meta.panelError = error.code || 'request';
         console.error('Discord: falha ao atualizar painel de gravação, código ' + meta.panelError);
@@ -282,20 +294,26 @@ export class RecordingPanels {
     return current;
   }
 
-  finish(meta, persist) {
+  finish(meta, dir) {
     if (!meta.panelMessageId || !meta.editUntil || this.entries.has(meta.id)) return;
     const remaining = Date.parse(meta.editUntil) - this.now();
     if (remaining < -editWindowMs) return;
-    const entry = { meta, persist, timer: null };
+    const entry = { meta, dir: typeof dir === 'string' ? dir : undefined, timer: null };
+    const refresh = () => {
+      try {
+        const fresh = this.resolveRecording?.(meta.id, meta.guildId)?.meta || entry.meta;
+        if (!fresh.processing && !fresh.poll && !fresh.publication) void this.update(fresh);
+      } catch { console.error('Falha ao atualizar o painel de gravação encerrada.'); }
+    };
     const expire = () => {
-      this.update(meta);
+      refresh();
       entry.timer = setTimeout(() => this.entries.delete(meta.id), Math.max(0, Date.parse(meta.editUntil) + editWindowMs - this.now()));
       entry.timer.unref();
     };
     this.entries.set(meta.id, entry);
     if (remaining <= 0) expire();
     else {
-      this.update(meta);
+      refresh();
       entry.timer = setTimeout(expire, remaining);
       entry.timer.unref();
     }
@@ -312,7 +330,7 @@ export class RecordingPanels {
     }
     const entry = { dir, meta, timer: null, onPollClosed: options.onPollClosed || this.onPollClosed };
     this.polls.set(meta.id, entry);
-    if (meta.poll.status === 'open') {
+    if (meta.poll.status === 'open' && meta.poll.endsAt) {
       const remaining = Math.max(0, Date.parse(meta.poll.endsAt) - this.now());
       entry.timer = setTimeout(() => {
         void this.closePoll(dir, { onPollClosed: entry.onPollClosed }).catch(() => {
@@ -353,7 +371,7 @@ export class RecordingPanels {
     } else if (result.closedNow) {
       this.polls.set(result.meta.id, { dir, meta: result.meta, timer: null, onPollClosed: callback });
       await this.update(result.meta);
-      if (typeof callback === 'function') await callback(result);
+      if (typeof callback === 'function') await callback(resultWithDir(result, dir));
     }
     return result;
   }
@@ -371,7 +389,7 @@ export class RecordingPanels {
     this.polls.set(result.meta.id, { dir, meta: result.meta, timer: null, onPollClosed: callback });
     await this.update(result.meta);
     if (!result.alreadyClosed && typeof callback === 'function') {
-      await callback(result);
+      await callback(resultWithDir(result, dir));
     }
     return result;
   }
@@ -389,60 +407,62 @@ export class RecordingPanels {
 
   async handlePollInteraction(interaction, match) {
     const [, action, id, optionId] = match;
-    const entry = this.polls.get(id);
     try {
+      let entry = this.polls.get(id);
+      if (!entry) {
+        const disk = this.resolveRecording?.(id, interaction.guildId);
+        if (disk?.meta.poll) entry = this.watchPoll(disk.dir, disk.meta);
+      }
       if (!entry) throw new Error('Esta enquete não está mais disponível.');
       const fresh = read(recordingMetaPath(entry.dir), null) || entry.meta;
       entry.meta = fresh;
       if (!canParticipateInPoll(interaction, fresh)) {
-        throw new Error('Você não tem permissão para participar desta enquete.');
+        throw new Error('Você não tem permissão para escolher o nome desta sessão.');
       }
 
       if (action === 'add' && interaction.isButton()) {
         if (!isPollOpen(fresh.poll, this.now())) {
           if (fresh.poll?.status === 'open') await this.closePoll(entry.dir);
-          return await interaction.reply({ content: 'A enquete já foi encerrada.', flags: 64 });
+          return await interaction.reply({ content: closedMessage, flags: 64 });
         }
         const input = new TextInputBuilder()
           .setCustomId('label')
-          .setLabel('Nome')
+          .setLabel('Nome da sessão')
+          .setPlaceholder('Digite de 1 a 100 caracteres.')
           .setStyle(TextInputStyle.Short)
           .setRequired(true)
           .setMinLength(1)
           .setMaxLength(MAX_OPTION_LENGTH);
         return await interaction.showModal(new ModalBuilder()
           .setCustomId('pia-poll:add:' + id)
-          .setTitle('Sugerir nome da sessão')
+          .setTitle('Nome personalizado')
           .addComponents(new ActionRowBuilder().addComponents(input)));
       }
 
+      let result;
       if (action === 'add' && interaction.isModalSubmit()) {
-        const label = interaction.fields.getTextInputValue('label');
-        const result = await addRecordingPollOption(entry.dir, {
-          label,
-          userId: interaction.user.id,
-          now: this.now,
+        result = await addRecordingPollOption(entry.dir, {
+          label: interaction.fields.getTextInputValue('label'), userId: interaction.user.id, now: this.now,
         });
-        if (result.meta) entry.meta = result.meta;
-        if (result.changed) await this.update(result.meta);
-        else if (result.code === 'closed' && result.meta?.poll?.status === 'open') {
-          await this.closePoll(entry.dir);
-        }
-        return await interaction.reply({ content: result.message, flags: 64, allowedMentions: { parse: [] } });
-      }
+      } else if (action === 'vote' && interaction.isButton()) {
+        result = await voteRecordingPoll(entry.dir, { optionId, userId: interaction.user.id, now: this.now });
+      } else return;
 
-      if (action === 'vote' && interaction.isButton()) {
-        const result = await voteRecordingPoll(entry.dir, {
-          optionId,
-          userId: interaction.user.id,
-          now: this.now,
-        });
-        if (result.meta) entry.meta = result.meta;
-        if (result.changed) await this.update(result.meta);
-        else if (result.code === 'closed' && result.meta?.poll?.status === 'open') {
-          await this.closePoll(entry.dir);
+      if (result.meta) entry.meta = result.meta;
+      if (result.closedNow) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+        try {
+          void this.update(result.meta);
+          await interaction.reply({ content: result.message, flags: 64, allowedMentions: { parse: [] } });
+        } finally {
+          await (entry.onPollClosed || this.onPollClosed)?.(resultWithDir(result, entry.dir));
         }
-        return await interaction.reply({ content: result.message, flags: 64, allowedMentions: { parse: [] } });
+      } else {
+        const content = result.code === 'closed' ? closedMessage :
+          ['empty', 'too_long'].includes(result.code) ? 'Digite um nome com 1 a 100 caracteres.' : result.message;
+        await interaction.reply({ content, flags: 64, allowedMentions: { parse: [] } });
+        if (result.code === 'closed' && result.meta?.poll?.status === 'open') await this.closePoll(entry.dir);
       }
     } catch (error) {
       if (!interaction.replied) {
@@ -464,59 +484,71 @@ export class RecordingPanels {
     const match = componentId.exec(interaction.customId || '');
     if (!match) return;
     const [, action, id] = match;
+    if (action === 'season' && interaction.isButton()) return this.handleSeason(runtime, interaction, id);
+
     const live = [...runtime.sessions.values()].find((session) => session.meta.id === id && !session.closed);
-    const item = live ? { meta: live.meta, persist: () => live.persist() } : this.entries.get(id);
     try {
-      if (!item || item.meta.guildId !== interaction.guildId || item.meta.noticeChannelId !== interaction.channelId)
+      if (!live || live.meta.guildId !== interaction.guildId || live.meta.noticeChannelId !== interaction.channelId)
         throw new Error('Este painel expirou.');
-      const { meta } = item;
+      const { meta } = live;
       const user = interaction.user.id;
       const manager = meta.requester === user || interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
       const roleAllowed = action === 'stop' && !manager &&
         hasRecordingRole(interaction, (await guildAccount(runtime.account.id, meta.guildId, runtime.slot))?.access_roles);
-      if (!manager && !roleAllowed && !(action === 'note' && live?.channel.members.has(user)))
+      if (interaction.user.bot || (!manager && !roleAllowed && !(action === 'note' && live.channel.members.has(user))))
         throw new Error('Você não tem permissão para esta ação.');
-      const editingLiveTitle = action === 'title' && live && meta.processingMode === 'server';
-      if ((action === 'stop' || action === 'note') ? !live : !editingLiveTitle && !editableRecording(meta, this.now()))
-        throw new Error('O prazo para esta ação terminou.');
-      if (interaction.isButton() && (action === 'note' || action === 'title')) {
-        const input = new TextInputBuilder().setCustomId('text').setLabel(action === 'note' ? 'Nota' : 'Nome da sessão')
-          .setStyle(action === 'note' ? TextInputStyle.Paragraph : TextInputStyle.Short)
-          .setRequired(true).setMaxLength(action === 'note' ? 400 : meta.processingMode === 'server' ? MAX_OPTION_LENGTH : 120);
-        if (action === 'title' && meta.sessionTitle) input.setValue(meta.sessionTitle);
+      if (interaction.isButton() && action === 'note') {
+        const input = new TextInputBuilder().setCustomId('text').setLabel('Nota')
+          .setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(400);
         return await interaction.showModal(new ModalBuilder().setCustomId(interaction.customId)
-          .setTitle(action === 'note' ? 'Adicionar nota' : 'Nome da sessão')
-          .addComponents(new ActionRowBuilder().addComponents(input)));
+          .setTitle('Adicionar nota').addComponents(new ActionRowBuilder().addComponents(input)));
       }
       if (interaction.isButton() && action === 'stop') {
         live.finish('', { user });
         return await interaction.reply({ content: 'Gravação encerrada.', flags: 64 });
       }
-      let feedback;
-      if (interaction.isButton() && action === 'season') {
-        meta.seasonEnd = !meta.seasonEnd;
-        feedback = meta.seasonEnd ? 'Sessão marcada como fim da temporada.' : 'Marcação de fim da temporada removida.';
-      } else if (interaction.isModalSubmit() && (action === 'note' || action === 'title')) {
-        const value = interaction.fields.getTextInputValue('text').trim();
-        if (!value) throw new Error('Informe um texto.');
-        if (action === 'note') {
-          const notes = meta.notes ||= [];
-          if (notes.length >= maxNotes) throw new Error('Esta gravação já tem 50 notas.');
-          notes.push({ text: value, user, offsetMs: Math.floor(performance.now() - live.started) });
-          feedback = 'Nota adicionada.';
-        } else {
-          meta.sessionTitle = value;
-          meta.sessionTitleBy = user;
-          feedback = 'Nome da sessão salvo.';
-        }
-      } else return;
-      item.persist();
-      this.update(meta, live?.connection.ping);
-      await interaction.reply({ content: feedback, flags: 64 });
+      if (!interaction.isModalSubmit() || action !== 'note') return;
+      const value = interaction.fields.getTextInputValue('text').trim();
+      if (!value) throw new Error('Informe um texto.');
+      const notes = meta.notes ||= [];
+      if (notes.length >= maxNotes) throw new Error('Esta gravação já tem 50 notas.');
+      notes.push({ text: value, user, offsetMs: Math.floor(performance.now() - live.started) });
+      live.persist();
+      void this.update(meta, live.connection.ping);
+      await interaction.reply({ content: 'Nota adicionada.', flags: 64 });
     } catch (error) {
       if (!interaction.replied) await interaction.reply({
         content: error.code ? 'Não foi possível atualizar a gravação.' : error.message, flags: 64,
       }).catch(() => {});
+    }
+  }
+
+  async handleSeason(runtime, interaction, id) {
+    const reply = (content) => interaction.reply({ content, flags: 64 });
+    try {
+      const live = [...runtime.sessions.values()].find((session) => session.meta.id === id && !session.closed);
+      const entry = this.polls.get(id) || this.entries.get(id);
+      const dir = live?.folder || entry?.dir || this.resolveRecording?.(id, interaction.guildId)?.dir;
+      const fresh = dir && read(recordingMetaPath(dir), null);
+      if (!fresh || interaction.guildId !== fresh.guildId || interaction.channelId !== fresh.noticeChannelId)
+        return await reply('Este painel expirou.');
+
+      const user = interaction.user;
+      const manager = fresh.requester === user?.id || interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
+      const participant = canParticipateInPoll(interaction, fresh);
+      const roleAllowed = !manager && !participant && user?.id && !user.bot &&
+        hasRecordingRole(interaction, (await guildAccount(runtime.account.id, fresh.guildId, runtime.slot))?.access_roles);
+      if (!user?.id || user.bot || !(manager || participant || roleAllowed))
+        return await reply('Você não tem permissão para esta ação.');
+      if (!canEditSeason(fresh, this.now())) return await reply('O prazo para esta ação terminou.');
+
+      const updated = await toggleRecordingSeasonEnd(dir, (meta) => canEditSeason(meta, this.now()));
+      if (live) Object.assign(live.meta, { seasonEnd: updated.seasonEnd, metadataEdited: true });
+      if (entry) entry.meta = updated;
+      void this.update(updated, live?.connection.ping);
+      await reply(seasonLabel(updated) + '.');
+    } catch {
+      if (!interaction.replied) await reply('Não foi possível atualizar a temporada. Tente novamente.').catch(() => {});
     }
   }
 }
