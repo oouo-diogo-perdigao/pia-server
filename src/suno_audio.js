@@ -118,7 +118,26 @@ function checkUrl(raw) {
 function requestOnce({ url, loopbackOnly }, headers, signal) {
   return new Promise((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http;
-    const req = client.request(url, { method: 'GET', headers, lookup: safeLookup(loopbackOnly), signal, agent: false });
+    // Reusa a memória de leitura do socket. Cópias de corpo só são necessárias
+    // quando o parser ainda referencia essa área e a resposta a retém após o callback.
+    const receiveBuffer = Buffer.allocUnsafe(64 * 1024);
+    const onread = {
+      buffer: receiveBuffer,
+      callback(length, bytes) {
+        this.emit('data', bytes.subarray(0, length));
+        return !this.destroyed && !this.isPaused();
+      },
+    };
+    class AudioIncomingMessage extends http.IncomingMessage {
+      push(chunk, encoding) {
+        const body = chunk?.buffer === receiveBuffer.buffer ? Buffer.from(chunk) : chunk;
+        return super.push(body, encoding);
+      }
+    }
+    const req = client.request(url, {
+      method: 'GET', headers, lookup: safeLookup(loopbackOnly), signal, agent: false,
+      onread, IncomingMessage: AudioIncomingMessage,
+    });
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('headers timeout'), { code: 'PIA_TIMEOUT' })), sunoAudio.headersTimeoutMs);
     req.once('response', (res) => { clearTimeout(timer); resolve({ req, res }); });
     req.once('error', (error) => { clearTimeout(timer); reject(error); });
