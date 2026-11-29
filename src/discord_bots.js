@@ -72,11 +72,15 @@ export async function saveDiscordBot(account, data) {
 }
 
 export async function discordBots(account, getRuntime) {
-  const { rows: bots } = await pool.query(`SELECT slot,name,discord_id,recording_folder_id,recording_folder_name,recording_drive_account
-    FROM pia_server.discord_bots WHERE account_id=$1 ORDER BY name,slot`, [account.id]);
+  const { rows: bots } = await pool.query(`SELECT b.slot,b.name,b.discord_id,b.recording_folder_id,b.recording_folder_name,b.recording_drive_account,
+    EXISTS(SELECT 1 FROM pia_server.discord_guild_links r WHERE r.bot_account_id=b.account_id AND r.account_id=$1
+      AND r.bot_slot ~ '^review-primary:[0-9]{17,20}:[0-9]{17,20}$'
+      AND split_part(r.bot_slot,':',2)<>split_part(r.bot_slot,':',3)
+      AND b.discord_id IN (split_part(r.bot_slot,':',2),split_part(r.bot_slot,':',3))) AS review_pending
+    FROM pia_server.discord_bots b WHERE b.account_id=$1 ORDER BY b.name,b.slot`, [account.id]);
   const { rows: links } = await pool.query(`SELECT guild_id,guild_name,bot_slot,account_id,default_channel_id,rules
     FROM pia_server.discord_guild_links WHERE bot_account_id=$1`, [account.id]);
-  return bots.map(({ slot, name, discord_id, recording_folder_id, recording_folder_name, recording_drive_account }) => {
+  return bots.map(({ slot, name, discord_id, recording_folder_id, recording_folder_name, recording_drive_account, review_pending }) => {
     const runtime = getRuntime(slot);
     const connected = runtime?.client.isReady() || false;
     const application = runtime?.client.application?.id || discord_id;
@@ -85,6 +89,7 @@ export async function discordBots(account, getRuntime) {
     const guildIds = new Set([...liveGuilds.keys(), ...botLinks.keys()]);
     return {
       slot, name, connected, error: runtime?.error || runtime?.commandsError || '',
+      reviewPending: Boolean(review_pending),
       folderId: recording_folder_id || null, folderName: recording_folder_name || null,
       recordingDriveAccount: recording_drive_account || null,
       inviteUrl: application ? 'https://discord.com/oauth2/authorize?' + new URLSearchParams({
