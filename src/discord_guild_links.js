@@ -6,10 +6,15 @@ const validToken = (token) => typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/
 
 const confirmations = new Map();
 
-export async function requestGuildLink(botAccount, guild, user, guildName, notify, slot = 'primary') {
+export async function requestGuildLink(botAccount, guild, user, guildName, notify, slot, botId) {
   const token = randomBytes(32).toString('base64url');
   const digest = hash(token);
   await changeGuildLink(guild, async (db) => {
+    const { rows: [owner] } = await db.query(`SELECT CASE WHEN $2='primary' AND a.discord_token IS NOT NULL
+      THEN a.discord_bot_id ELSE b.discord_id END AS discord_id
+      FROM pia_server.accounts a LEFT JOIN pia_server.discord_bots b ON b.account_id=a.id AND b.slot=$2
+      WHERE a.id=$1 FOR UPDATE OF a`, [botAccount, slot]);
+    if (!botId || owner?.discord_id !== botId) throw new Error('A conexão deste bot mudou. Atualize o cadastro e tente novamente.');
     const existing = await db.query('SELECT 1 FROM pia_server.discord_guild_links WHERE guild_id=$1 AND bot_account_id=$2 AND bot_slot=$3', [guild, botAccount, slot]);
     if (existing.rowCount) throw new Error('Este servidor já está vinculado. Use /unbless para trocar a conta.');
     await db.query('DELETE FROM pia_server.discord_link_requests WHERE expires <= now()');
@@ -51,10 +56,10 @@ export async function confirmGuildLink(token, accountId) {
     WITH claim AS (
       DELETE FROM pia_server.discord_link_requests
       WHERE digest=$1 AND guild_id=$2 AND expires > now()
-      RETURNING guild_id,bot_account_id,discord_user,bot_slot
+      RETURNING guild_id,bot_account_id,discord_user,bot_slot,guild_name
     )
-    INSERT INTO pia_server.discord_guild_links(guild_id,bot_account_id,account_id,linked_by,bot_slot)
-    SELECT guild_id,bot_account_id,$3,discord_user,bot_slot FROM claim
+    INSERT INTO pia_server.discord_guild_links(guild_id,bot_account_id,account_id,linked_by,bot_slot,guild_name)
+    SELECT guild_id,bot_account_id,$3,discord_user,bot_slot,guild_name FROM claim
     ON CONFLICT(guild_id,bot_account_id,bot_slot) DO NOTHING`, [digest, guild_id, accountId]));
   if (!rowCount) throw new Error('Link já usado ou servidor já vinculado.');
   const notify = confirmations.get(digest);
@@ -71,7 +76,8 @@ export async function unlinkGuild(botAccount, guild, slot = 'primary') {
 }
 
 export async function guildAccount(botAccount, guild, slot = 'primary') {
-  const { rows } = await pool.query(`SELECT a.*,l.access_roles FROM pia_server.discord_guild_links l
+  const { rows } = await pool.query(`SELECT a.*,l.access_roles,l.default_channel_id,
+    CASE WHEN l.bot_slot='primary' THEN a.rules ELSE COALESCE(l.rules,'[]'::jsonb) END AS rules FROM pia_server.discord_guild_links l
     JOIN pia_server.accounts a ON a.id=l.account_id WHERE l.bot_account_id=$1 AND l.guild_id=$2 AND l.bot_slot=$3`, [botAccount, guild, slot]);
   return rows[0];
 }
