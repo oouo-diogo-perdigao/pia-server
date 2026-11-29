@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { ComponentType, PermissionFlagsBits, Routes } from 'discord.js';
 import {
-  MAX_POLL_OPTIONS,
-  POLL_DURATION_MS,
   addRecordingPollOption,
   closeRecordingPoll,
   getPersistedPollWinner,
@@ -15,6 +12,7 @@ import {
   recordingMetaPath,
   restoreRecordingPoll,
   selectPollWinner,
+  toggleRecordingSeasonEnd,
   voteRecordingPoll,
 } from '../src/recording_poll.js';
 import {
@@ -34,7 +32,7 @@ const AUTHOR_ID = '200000000000000001';
 const USER_B = '200000000000000002';
 const USER_C = '200000000000000003';
 
-const sandbox = mkdtempSync(join(dirname(fileURLToPath(import.meta.url)), '.poll-tmp-'));
+const sandbox = mkdtempSync(join(import.meta.dirname, '.pia-poll-tmp-'));
 after(() => rmSync(sandbox, { recursive: true, force: true }));
 
 function createFixtureDir(overrides = {}) {
@@ -127,172 +125,87 @@ function createInteraction({
   return { interaction, replies, modals };
 }
 
-test('openRecordingPoll persists 1h deadline once, gives initial custom title 1 vote and refuses empty poll', async () => {
-  const fixture = createFixtureDir({ sessionTitle: 'A Batalha na Taverna', sessionTitleBy: AUTHOR_ID });
-  try {
-    let nowMs = Date.parse('2026-11-19T14:00:00.000Z');
-    const opened = await openRecordingPoll(fixture.dir, {
-      suggestions: ['O Segredo do Sino', 'A batalha na taverna', 'Sombras no Cais'],
-      now: () => nowMs,
-    });
-    assert.equal(opened.created, true);
-    assert.equal(opened.poll.durationMs, POLL_DURATION_MS);
-    assert.equal(Date.parse(opened.poll.endsAt) - Date.parse(opened.poll.openedAt), POLL_DURATION_MS);
-    assert.equal(opened.poll.options.length, 3, 'deduplica sugestão igual ao título inicial');
-    assert.equal(opened.poll.options[0].kind, 'custom');
-    assert.equal(opened.poll.options[0].label, 'A Batalha na Taverna');
-    assert.equal(optionVoteCount(opened.poll.options[0]), 1);
-    assert.deepEqual(opened.poll.options[0].voters, [AUTHOR_ID]);
-    assert.equal(opened.poll.options[0].initialSystemVote, false);
-    assert.equal(opened.poll.options[1].kind, 'suggested');
-    assert.equal(optionVoteCount(opened.poll.options[1]), 0);
 
-    // Chamar novamente não reinicia relógio nem reseta opções.
-    nowMs += 15 * 60 * 1000;
-    const second = await openRecordingPoll(fixture.dir, {
-      suggestions: ['Outra Sugestão'],
-      now: () => nowMs,
-    });
-    assert.equal(second.created, false);
-    assert.equal(second.poll.endsAt, opened.poll.endsAt);
-    assert.equal(second.poll.options.length, 3);
-  } finally {
-    fixture.cleanup();
-  }
+test('new polls persist three distinct suggestions with no deadline or prior title', async (t) => {
+  const { dir, cleanup } = createFixtureDir({ sessionTitle: 'Título antigo', sessionTitleBy: AUTHOR_ID });
+  t.after(cleanup);
+  const opened = await openRecordingPoll(dir, { suggestions: ['A', ' a ', null, 'B', 'C', 'D'] });
+  assert.equal(opened.poll.endsAt, null);
+  assert.deepEqual(opened.poll.options.map(({ label, kind, voters }) => [label, kind, voters]), [
+    ['A', 'suggested', []], ['B', 'suggested', []], ['C', 'suggested', []],
+  ]);
 
-  const emptyFixture = createFixtureDir();
-  try {
-    await assert.rejects(
-      () => openRecordingPoll(emptyFixture.dir, { suggestions: ['   '] }),
-      /Nenhuma opção disponível/,
-    );
-  } finally {
-    emptyFixture.cleanup();
+  const later = () => Date.parse(opened.poll.openedAt) + 86400000;
+  const restored = await restoreRecordingPoll(dir, { now: later });
+  assert.equal(restored.status, 'open');
+  assert.equal(restored.remainingMs, null);
+  assert.equal((await closeRecordingPoll(dir, { now: later })).pending, true);
+  assert.deepEqual((await openRecordingPoll(dir, { suggestions: ['Outro'] })).poll, opened.poll);
+});
+
+test('fills missing suggestions with distinct, deterministic campaign and episode labels', async (t) => {
+  const first = createFixtureDir();
+  const second = createFixtureDir();
+  t.after(first.cleanup);
+  t.after(second.cleanup);
+  const input = { suggestions: ['Nome', 'nome'], campaign: 'Dragões', season: 2, episode: 4 };
+  const labels = async ({ dir }) => (await openRecordingPoll(dir, input)).poll.options.map(({ label }) => label);
+  const result = await labels(first);
+  assert.equal(new Set(result).size, 3);
+  assert.match(result[1], /Dragões · Temporada 2 · Episódio 4/);
+  assert.deepEqual(await labels(second), result);
+});
+
+test('first valid vote or custom submission wins under concurrent writes', async (t) => {
+  for (const firstAction of ['vote', 'custom']) {
+    const { dir, cleanup } = createFixtureDir();
+    t.after(cleanup);
+    const opened = await openRecordingPoll(dir, { suggestions: ['A', 'B', 'C'] });
+    assert.equal((await voteRecordingPoll(dir, { optionId: 'unknown', userId: USER_B })).code, 'not_found');
+    const vote = () => voteRecordingPoll(dir, { optionId: opened.poll.options[0].id, userId: USER_B });
+    const custom = () => addRecordingPollOption(dir, { label: 'Personalizado', userId: USER_C });
+    const [winner, loser] = await Promise.all(firstAction === 'vote' ? [vote(), custom()] : [custom(), vote()]);
+    assert.equal(winner.closedNow, true);
+    assert.equal(loser.code, 'closed');
+    const expected = firstAction === 'vote' ?
+      { label: 'A', kind: 'suggested', by: USER_B, reason: 'first_vote' } :
+      { label: 'Personalizado', kind: 'custom', by: USER_C, reason: 'custom_submission' };
+    const stored = getPersistedPollWinner(dir);
+    assert.equal(stored.label, expected.label);
+    assert.equal(stored.kind, expected.kind);
+    assert.equal(stored.chosenBy, expected.by);
+    assert.equal(stored.tieBreakReason, expected.reason);
+    assert.equal(stored.votes, 1);
+    assert.equal((await restoreRecordingPoll(dir)).closedNow, false);
   }
 });
 
-test('initial custom title with unknown author starts with 1 system vote without fabricating a user', async () => {
-  const fixture = createFixtureDir({ sessionTitle: 'Crônica da Névoa' });
-  try {
-    const nowMs = Date.parse('2026-11-19T14:00:00.000Z');
-    const opened = await openRecordingPoll(fixture.dir, {
-      suggestions: ['Caminho das Pedras'],
-      now: () => nowMs,
-    });
-    const first = opened.poll.options[0];
-    assert.equal(first.kind, 'custom');
-    assert.equal(first.createdBy, null);
-    assert.equal(first.initialSystemVote, true);
-    assert.deepEqual(first.voters, []);
-    assert.equal(optionVoteCount(first), 1);
-
-    const panel = recordingPanel(opened.meta, null, nowMs + 1000);
-    const optionsField = panel.embeds[0].fields.find((field) => field.name.startsWith('Opções'));
-    assert.match(optionsField.value, /Crônica da Névoa — Personalizada · 1 voto inicial/);
-    assert.doesNotMatch(optionsField.value, /<@/);
-  } finally {
-    fixture.cleanup();
+test('validates custom title length and accepts a name that matches a suggestion', async (t) => {
+  for (const label of ['A', 'x'.repeat(100)]) {
+    const { dir, cleanup } = createFixtureDir();
+    t.after(cleanup);
+    await openRecordingPoll(dir, { suggestions: ['A', 'B', 'C'] });
+    for (const [invalid, code] of [['   ', 'empty'], ['x'.repeat(101), 'too_long']]) {
+      assert.equal((await addRecordingPollOption(dir, { label: invalid, userId: USER_B })).code, code);
+    }
+    const selected = await addRecordingPollOption(dir, { label, userId: USER_B });
+    assert.equal(selected.poll.options.length, 4);
+    assert.equal(selected.winner.kind, 'custom');
+    assert.equal(selected.winner.label, label);
   }
 });
 
-test('voting allows multiple options per user, prevents duplicate vote per option and survives concurrent writes', async () => {
-  const fixture = createFixtureDir({ sessionTitle: 'Noite de Lua Vermelha', sessionTitleBy: AUTHOR_ID });
-  try {
-    const nowMs = Date.parse('2026-11-19T14:00:00.000Z');
-    const opened = await openRecordingPoll(fixture.dir, {
-      suggestions: ['O Pacto Antigo', 'Ecos do Abismo'],
-      now: () => nowMs,
-    });
-    const [opt1, opt2, opt3] = opened.poll.options;
-
-    // Autor do título inicial não consegue duplicar voto na própria opção inicial.
-    const dupAuthor = await voteRecordingPoll(fixture.dir, { optionId: opt1.id, userId: AUTHOR_ID, now: () => nowMs + 1000 });
-    assert.equal(dupAuthor.ok, true);
-    assert.equal(dupAuthor.changed, false);
-    assert.equal(dupAuthor.alreadyVoted, true);
-    assert.equal(optionVoteCount(dupAuthor.option), 1);
-
-    // Mesmo usuário vota em múltiplas opções simultaneamente (concorrência + unicidade).
-    const [v1, v2, v3, v4] = await Promise.all([
-      voteRecordingPoll(fixture.dir, { optionId: opt2.id, userId: USER_B, now: () => nowMs + 2000 }),
-      voteRecordingPoll(fixture.dir, { optionId: opt3.id, userId: USER_B, now: () => nowMs + 2000 }),
-      voteRecordingPoll(fixture.dir, { optionId: opt2.id, userId: USER_B, now: () => nowMs + 2000 }),
-      voteRecordingPoll(fixture.dir, { optionId: opt2.id, userId: USER_C, now: () => nowMs + 2000 }),
-    ]);
-    assert.equal(v1.changed, true);
-    assert.equal(v2.changed, true);
-    assert.equal(v3.changed, false);
-    assert.equal(v3.alreadyVoted, true);
-    assert.equal(v4.changed, true);
-
-    const persisted = read(recordingMetaPath(fixture.dir), null);
-    assert.equal(optionVoteCount(persisted.poll.options[1]), 2);
-    assert.equal(optionVoteCount(persisted.poll.options[2]), 1);
-
-    // Após o prazo exato, voto é recusado.
-    const expiredVote = await voteRecordingPoll(fixture.dir, {
-      optionId: opt3.id,
-      userId: USER_C,
-      now: () => Date.parse(opened.poll.endsAt),
-    });
-    assert.equal(expiredVote.ok, false);
-    assert.equal(expiredVote.code, 'closed');
-    assert.equal(expiredVote.message, 'A enquete já foi encerrada.');
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('custom option submission normalizes duplicates before enforcing the 20-option limit', async () => {
-  const fixture = createFixtureDir();
-  try {
-    const nowMs = Date.parse('2026-11-19T14:00:00.000Z');
-    const initialSuggestions = Array.from({ length: MAX_POLL_OPTIONS - 1 }, (_, i) => 'Sugestão ' + (i + 1));
-    await openRecordingPoll(fixture.dir, { suggestions: initialSuggestions, now: () => nowMs });
-
-    // Rejeita vazio e acima de 100 caracteres.
-    const emptyRes = await addRecordingPollOption(fixture.dir, { label: '   ', userId: USER_B, now: () => nowMs + 1000 });
-    assert.equal(emptyRes.ok, false);
-    assert.equal(emptyRes.message, 'Informe um nome.');
-
-    const longRes = await addRecordingPollOption(fixture.dir, { label: 'x'.repeat(101), userId: USER_B, now: () => nowMs + 1000 });
-    assert.equal(longRes.ok, false);
-    assert.equal(longRes.code, 'too_long');
-
-    // Adiciona a 20ª opção (atinge o limite).
-    const added = await addRecordingPollOption(fixture.dir, { label: '  Torre dos Ventos  ', userId: USER_B, now: () => nowMs + 2000 });
-    assert.equal(added.ok, true);
-    assert.equal(added.changed, true);
-    assert.equal(added.option.label, 'Torre dos Ventos');
-    assert.equal(added.option.kind, 'custom');
-    assert.equal(optionVoteCount(added.option), 1);
-    assert.equal(added.message, 'Opção adicionada e seu voto registrado.');
-
-    // Com a lista cheia (20 opções), opção NOVA é bloqueada pelo limite.
-    const overflow = await addRecordingPollOption(fixture.dir, { label: 'Vigésima Primeira', userId: USER_C, now: () => nowMs + 3000 });
-    assert.equal(overflow.ok, false);
-    assert.equal(overflow.code, 'limit');
-    assert.equal(overflow.message, 'A enquete atingiu o limite de opções. Você ainda pode votar nas opções existentes.');
-
-    // Com a lista cheia (20 opções), DUPLICATA (case-insensitive) ainda registra o voto na opção existente!
-    const dupVote = await addRecordingPollOption(fixture.dir, { label: '  torre dos ventos ', userId: USER_C, now: () => nowMs + 4000 });
-    assert.equal(dupVote.ok, true);
-    assert.equal(dupVote.duplicate, true);
-    assert.equal(dupVote.changed, true);
-    assert.equal(dupVote.message, 'Essa opção já existe. Seu voto foi registrado nela.');
-    assert.equal(optionVoteCount(dupVote.option), 2);
-
-    // Mesmo usuário reenviando a duplicata não soma voto.
-    const dupAgain = await addRecordingPollOption(fixture.dir, { label: 'TORRE DOS VENTOS', userId: USER_C, now: () => nowMs + 5000 });
-    assert.equal(dupAgain.ok, true);
-    assert.equal(dupAgain.duplicate, true);
-    assert.equal(dupAgain.changed, false);
-    assert.equal(dupAgain.alreadyVoted, true);
-    assert.equal(dupAgain.message, 'Essa opção já existe e você já votou nela.');
-    assert.equal(optionVoteCount(dupAgain.option), 2);
-  } finally {
-    fixture.cleanup();
-  }
+test('serializes season toggles with the first title decision and freezes the final value', async (t) => {
+  const { dir, cleanup } = createFixtureDir();
+  t.after(cleanup);
+  const opened = await openRecordingPoll(dir, { suggestions: ['A', 'B', 'C'] });
+  const first = toggleRecordingSeasonEnd(dir);
+  const vote = voteRecordingPoll(dir, { optionId: opened.poll.options[0].id, userId: USER_B });
+  const late = assert.rejects(toggleRecordingSeasonEnd(dir), /prazo/);
+  assert.equal((await first).seasonEnd, true);
+  assert.equal((await vote).meta.seasonEnd, true);
+  await late;
+  assert.equal(read(recordingMetaPath(dir), null).metadataEdited, true);
 });
 
 test('selectPollWinner enforces all 4 deterministic tie-break rules including zero-vote ties', () => {
@@ -355,182 +268,156 @@ test('selectPollWinner enforces all 4 deterministic tie-break rules including ze
   assert.equal(w5.tieBreakReason, 'random_suggested');
 });
 
-test('restoreRecordingPoll survives restarts with original deadline, closes expired polls and persists winner idempotently', async () => {
-  const fixture = createFixtureDir({ sessionTitle: 'O Vale Esquecido', sessionTitleBy: AUTHOR_ID });
-  try {
-    let nowMs = Date.parse('2026-11-19T14:00:00.000Z');
-    const opened = await openRecordingPoll(fixture.dir, {
-      suggestions: ['Portão de Ferro', 'Chama Azul'],
-      now: () => nowMs,
-    });
-    await voteRecordingPoll(fixture.dir, { optionId: opened.poll.options[1].id, userId: USER_B, now: () => nowMs + 10000 });
-    assert.equal(getPersistedPollWinner(fixture.dir), null);
 
-    // Simula reinício 20 minutos depois: enquete continua aberta com prazo original intacto.
-    nowMs += 20 * 60 * 1000;
-    const midRestore = await restoreRecordingPoll(fixture.dir, { now: () => nowMs });
-    assert.equal(midRestore.status, 'open');
-    assert.equal(midRestore.remainingMs, 40 * 60 * 1000);
-    assert.equal(optionVoteCount(midRestore.poll.options[1]), 1);
+test('restores a timed legacy poll and keeps the original deadline and winner', async (t) => {
+  const { dir, meta, cleanup } = createFixtureDir();
+  t.after(cleanup);
+  const openedMs = Date.parse('2026-11-19T14:00:00.000Z');
+  const endsMs = openedMs + 60 * 60 * 1000;
+  save(recordingMetaPath(dir), { ...meta, poll: {
+    status: 'open', openedAt: new Date(openedMs).toISOString(), endsAt: new Date(endsMs).toISOString(),
+    options: [
+      { id: 'opt-1', label: 'Nome antigo', kind: 'custom', initialSystemVote: true },
+      { id: 'opt-2', label: 'Portão de Ferro', kind: 'suggested', voters: [USER_B] },
+    ],
+  } });
+  const middle = await restoreRecordingPoll(dir, { now: () => openedMs + 20 * 60 * 1000 });
+  assert.equal(middle.status, 'open');
+  assert.equal(middle.remainingMs, 40 * 60 * 1000);
+  assert.equal(optionVoteCount(middle.poll.options[1]), 1);
 
-    // closeRecordingPoll antes do prazo sem force permanece pendente.
-    const premature = await closeRecordingPoll(fixture.dir, { now: () => nowMs });
-    assert.equal(premature.pending, true);
-    assert.equal(premature.winner, null);
-
-    // Simula reinício após 1h completa: restauração fecha, elege e persiste vencedor (empate 1x1 -> custom vence).
-    nowMs = Date.parse(opened.poll.endsAt) + 5000;
-    const closedEvents = [];
-    const client = createFakeClient();
-    const panels = new RecordingPanels(client, {
-      now: () => nowMs,
-      onPollClosed: (event) => closedEvents.push(event),
-    });
-    const restored = await panels.restorePoll(fixture.dir);
-    assert.equal(restored.status, 'closed');
-    assert.equal(restored.closedNow, true);
-    assert.equal(restored.winner.label, 'O Vale Esquecido');
-    assert.equal(restored.winner.tieBreakReason, 'custom_priority');
-    assert.equal(closedEvents.length, 1);
-    assert.equal(client.patches.length, 1);
-    assert.equal(client.patches[0].route, Routes.channelMessage(NOTICE_CHANNEL_ID, PANEL_MESSAGE_ID));
-
-    // Vencedor persistido disponível para C3 e fechamento repetido é idempotente.
-    const persistedWinner = getPersistedPollWinner(fixture.dir);
-    assert.equal(persistedWinner.label, 'O Vale Esquecido');
-    assert.equal(persistedWinner.votes, 1);
-
-    const again = await closeRecordingPoll(fixture.dir, { now: () => nowMs + 60000, randomInt: () => { throw new Error('não deve re-sortear'); } });
-    assert.equal(again.alreadyClosed, true);
-    assert.equal(again.winner.optionId, persistedWinner.optionId);
-    panels.close();
-  } finally {
-    fixture.cleanup();
-  }
+  const client = createFakeClient();
+  const events = [];
+  const panels = new RecordingPanels(client, { now: () => endsMs, onPollClosed: (event) => events.push(event) });
+  t.after(() => panels.close());
+  const restored = await panels.restorePoll(dir);
+  assert.equal(restored.closedNow, true);
+  assert.equal(restored.winner.label, 'Nome antigo');
+  assert.equal(restored.winner.tieBreakReason, 'custom_priority');
+  assert.equal(events[0].dir, dir);
+  assert.equal(client.patches[0].route, Routes.channelMessage(NOTICE_CHANNEL_ID, PANEL_MESSAGE_ID));
+  assert.equal((await closeRecordingPoll(dir, { now: () => endsMs + 60000 })).alreadyClosed, true);
+  assert.equal(getPersistedPollWinner(dir).optionId, restored.winner.optionId);
 });
 
-test('Discord card rendering respects Discord limits, disambiguates long labels and handles processing/publication states', async () => {
-  const fixture = createFixtureDir({ sessionTitle: 'Nome Inicial' });
-  try {
-    const nowMs = Date.parse('2026-11-19T14:00:00.000Z');
-
-    // Estado de processamento (C3)
-    const procPanel = recordingPanel({
-      ...fixture.meta,
-      processing: { status: 'running', stage: 'Transcrever' },
-    }, null, nowMs);
-    assert.equal(procPanel.embeds[0].title, '⚙️ Processando sessão no servidor');
-    assert.match(procPanel.embeds[0].fields.find((f) => f.name === 'Processamento').value, /Etapa atual: Transcrever/);
-    assert.equal(procPanel.embeds[0].fields.find((f) => f.name === 'Nome informado').value, 'Nome Inicial');
-    assert.equal(procPanel.components.length, 0);
-
-    // Estado de falha no processamento com pré-requisitos faltantes
-    const failProc = recordingPanel({
-      ...fixture.meta,
-      processing: { status: 'failed', missingConfig: ['bucket', 'campanha'] },
-    }, null, nowMs);
-    assert.equal(failProc.embeds[0].title, 'Não foi possível processar a sessão');
-    assert.match(failProc.embeds[0].fields.find((f) => f.name === 'Processamento').value, /bucket e campanha/);
-
-    // 20 opções com nomes longos compartilhando prefixo -> 4 linhas de voto + 1 linha de adicionar = 5 ActionRows
-    const longPrefix = 'A Grande Jornada dos Aventureiros de Eldoria no Capítulo ';
-    const suggestions = Array.from({ length: MAX_POLL_OPTIONS - 1 }, (_, i) => longPrefix + (i + 1) + ' — Parte Final');
-    const opened = await openRecordingPoll(fixture.dir, { suggestions, now: () => nowMs });
-    const pollPanel = recordingPanel(opened.meta, null, nowMs + 1000);
-
-    assert.equal(pollPanel.embeds[0].title, '🗳️ Escolha o nome da sessão');
-    assert.deepEqual(pollPanel.allowed_mentions, { parse: [] });
-    assert.equal(pollPanel.components.length, 5, '4 ActionRows de voto + 1 ActionRow reservada para adicionar');
-    assert.equal(pollPanel.components[4].components[0].label, 'Enviar opção personalizada');
-
-    const voteButtons = pollPanel.components.slice(0, 4).flatMap((row) => row.components);
-    assert.equal(voteButtons.length, 20);
-    const uniqueLabels = new Set(voteButtons.map((btn) => btn.label));
-    assert.equal(uniqueLabels.size, 20, 'rótulos abreviados permanecem desambiguados');
-    for (const btn of voteButtons) {
-      assert.ok(btn.label.length <= 80, 'limite de 80 caracteres por botão no Discord');
-    }
-    for (const field of pollPanel.embeds[0].fields) {
-      assert.ok(field.value.length <= 1024, 'limite de 1024 caracteres por campo no embed');
-    }
-    assert.ok(formatPollButtonLabel(12, 'x'.repeat(100), 99).length <= 80);
-
-    // Estado encerrado + publicação (publishing / published / announced:false / failed)
-    const closed = await closeRecordingPoll(fixture.dir, { now: () => Date.parse(opened.poll.endsAt), force: false });
-    const pubPending = recordingPanel({ ...closed.meta, publication: { status: 'publishing' } }, null, nowMs + POLL_DURATION_MS);
-    assert.equal(pubPending.embeds[0].title, 'Enquete encerrada');
-    assert.equal(pubPending.components.length, 0);
-    assert.equal(pubPending.embeds[0].fields.find((f) => f.name === 'Publicação').value, 'Publicação em andamento');
-
-    const pubUnannounced = recordingPanel({ ...closed.meta, publication: { status: 'published', announced: false } }, null, nowMs + POLL_DURATION_MS);
-    assert.equal(pubUnannounced.embeds[0].fields.find((f) => f.name === 'Publicação').value, 'Publicado; anúncio no Discord não confirmado');
-
-    const pubFailed = recordingPanel({ ...closed.meta, publication: { status: 'failed' } }, null, nowMs + POLL_DURATION_MS);
-    assert.match(pubFailed.embeds[0].fields.find((f) => f.name === 'Publicação').value, /O nome escolhido foi mantido/);
-  } finally {
-    fixture.cleanup();
+test('Discord renders two rows, disambiguates long titles and freezes season when publishing', async (t) => {
+  const { dir, cleanup } = createFixtureDir({ seasonEnd: true });
+  t.after(cleanup);
+  const suggestions = [1, 2, 3].map((i) => '😀'.repeat(47) + ' ' + i);
+  const opened = await openRecordingPoll(dir, { suggestions });
+  const panel = recordingPanel(opened.meta);
+  assert.equal(panel.embeds[0].title, 'Escolha o nome da sessão');
+  assert.match(panel.embeds[0].description, /inicia imediatamente a publicação/);
+  assert.deepEqual(panel.allowed_mentions, { parse: [] });
+  assert.equal(panel.components.length, 2);
+  assert.deepEqual(panel.components[1].components.map(({ label }) => label),
+    ['4. Nome personalizado', 'Temporada encerrada']);
+  const buttons = panel.components[0].components;
+  assert.equal(new Set(buttons.map(({ label }) => label)).size, 3);
+  for (const [index, button] of buttons.entries()) {
+    assert.equal(button.type, ComponentType.Button);
+    assert.match(button.label, new RegExp('^' + (index + 1) + '[.] '));
+    assert.ok(button.label.length <= 80 && button.label.isWellFormed());
   }
+  for (const field of panel.embeds[0].fields) assert.ok(field.value.length <= 1024);
+  assert.ok(formatPollButtonLabel(12, 'x'.repeat(100)).length <= 80);
+  const closed = await voteRecordingPoll(dir, { optionId: opened.poll.options[0].id, userId: USER_C });
+  const publishing = recordingPanel(closed.meta);
+  assert.equal(publishing.embeds[0].title, 'Publicando sessão…');
+  assert.equal(publishing.components.length, 0);
+  assert.equal(publishing.embeds[0].fields.find(({ name }) => name === 'Temporada').value, 'Temporada encerrada');
+
+  const failed = recordingPanel({ ...closed.meta, publication: { status: 'failed' } });
+  assert.match(failed.embeds[0].fields.find(({ name }) => name === 'Publicação').value, /O nome escolhido foi preservado/);
+  const published = recordingPanel({ ...closed.meta, publication: { status: 'published', announced: false,
+    links: { MP3: 'https://example.com/episode.mp3', Inválido: 'javascript:alert(1)' } } });
+  assert.equal(published.embeds[0].title, 'Sessão publicada');
+  assert.match(published.embeds[0].fields.find(({ name }) => name === 'Anúncio').value, /não foi possível enviar o anúncio/);
+  assert.match(published.embeds[0].fields.find(({ name }) => name === 'Links').value, /episode[.]mp3/);
+  assert.doesNotMatch(JSON.stringify(published), /javascript:/);
 });
 
-test('RecordingPanels.handle validates channel membership, handles vote/modal flow and updates the same Discord message', async () => {
-  const fixture = createFixtureDir({ sessionTitle: 'Sessão Zero', sessionTitleBy: AUTHOR_ID });
-  try {
-    const nowMs = Date.parse('2026-11-19T14:00:00.000Z');
-    const client = createFakeClient();
-    const panels = new RecordingPanels(client, { now: () => nowMs });
-    const opened = await panels.openPoll(fixture.dir, { suggestions: ['Caminho do Norte'] });
-    assert.equal(client.patches.length, 1);
+test('checks Discord permissions and discards a modal that loses to a vote', async (t) => {
+  const { dir, cleanup } = createFixtureDir();
+  t.after(cleanup);
+  const client = createFakeClient();
+  const events = [];
+  const panels = new RecordingPanels(client, { onPollClosed: (event) => events.push(event) });
+  t.after(() => panels.close());
+  const runtime = { sessions: new Map(), account: { id: 1 } };
+  const opened = await panels.openPoll(dir, { suggestions: ['Caminho do Norte'] });
+  assert.equal(panels.polls.get(RECORDING_ID).timer, null);
+  const voteId = 'pia-poll:vote:' + RECORDING_ID + ':' + opened.poll.options[0].id;
+  const denied = createInteraction({ customId: voteId, canView: false });
+  assert.equal(canParticipateInPoll(denied.interaction, opened.meta), false);
+  await panels.handle(runtime, denied.interaction);
+  assert.match(denied.replies[0].content, /não tem permissão/);
 
-    // 1. Usuário sem permissão de ver o canal é bloqueado.
-    const denied = createInteraction({
-      customId: 'pia-poll:vote:' + RECORDING_ID + ':' + opened.poll.options[1].id,
-      userId: USER_B,
-      canView: false,
-    });
-    assert.equal(canParticipateInPoll(denied.interaction, opened.meta), false);
-    await panels.handle({ sessions: new Map(), account: { id: 1 } }, denied.interaction);
-    assert.equal(denied.replies[0].content, 'Você não tem permissão para participar desta enquete.');
-    assert.equal(client.patches.length, 1, 'não altera o card quando rejeitado');
+  const customId = 'pia-poll:add:' + RECORDING_ID;
+  const add = createInteraction({ customId, userId: USER_C });
+  await panels.handle(runtime, add.interaction);
+  assert.equal(add.modals[0].title, 'Nome personalizado');
+  const input = add.modals[0].components[0].components[0];
+  assert.equal(input.min_length, 1);
+  assert.equal(input.max_length, 100);
 
-    // 2. Voto autorizado grava em disco e atualiza a mesma mensagem.
-    const voteCall = createInteraction({
-      customId: 'pia-poll:vote:' + RECORDING_ID + ':' + opened.poll.options[1].id,
-      userId: USER_B,
-    });
-    await panels.handle({ sessions: new Map(), account: { id: 1 } }, voteCall.interaction);
-    assert.equal(voteCall.replies[0].content, 'Seu voto em ‘Caminho do Norte’ foi registrado.');
-    assert.equal(voteCall.replies[0].flags, 64);
-    assert.equal(client.patches.length, 2);
-    assert.equal(client.patches[1].route, Routes.channelMessage(NOTICE_CHANNEL_ID, PANEL_MESSAGE_ID));
+  const invalid = createInteraction({ customId, userId: USER_C, modal: true, modalLabel: ' ' });
+  await panels.handle(runtime, invalid.interaction);
+  assert.equal(invalid.replies[0].content, 'Digite um nome com 1 a 100 caracteres.');
+  const vote = createInteraction({ customId: voteId });
+  await panels.handle(runtime, vote.interaction);
+  const late = createInteraction({ customId, userId: USER_C, modal: true, modalLabel: 'Tardia' });
+  await panels.handle(runtime, late.interaction);
+  assert.match(late.replies[0].content, /Esta enquete já foi encerrada/);
+  assert.equal(vote.replies[0].flags, 64);
+  assert.equal(late.replies[0].flags, 64);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].winner.label, 'Caminho do Norte');
+  assert.equal(client.patches.length, 2);
+  assert.equal(client.patches[1].route, Routes.channelMessage(NOTICE_CHANNEL_ID, PANEL_MESSAGE_ID));
+});
 
-    // 3. Clique em Enviar opção personalizada abre o modal correto.
-    const addBtn = createInteraction({
-      customId: 'pia-poll:add:' + RECORDING_ID,
-      userId: USER_C,
-    });
-    await panels.handle({ sessions: new Map(), account: { id: 1 } }, addBtn.interaction);
-    assert.equal(addBtn.modals.length, 1);
-    assert.equal(addBtn.modals[0].title, 'Sugerir nome da sessão');
-    assert.equal(addBtn.modals[0].custom_id, 'pia-poll:add:' + RECORDING_ID);
+test('publishes a custom title even if the ephemeral Discord response fails', async (t) => {
+  const { dir, cleanup } = createFixtureDir();
+  t.after(cleanup);
+  const events = [];
+  const panels = new RecordingPanels(createFakeClient(), { onPollClosed: (event) => events.push(event) });
+  t.after(() => panels.close());
+  await panels.openPoll(dir, { suggestions: ['A', 'B', 'C'] });
 
-    // 4. Envio do modal persiste a nova opção e atualiza o card.
-    const addSubmit = createInteraction({
-      customId: 'pia-poll:add:' + RECORDING_ID,
-      userId: USER_C,
-      modal: true,
-      modalLabel: 'A Coroa Quebrada',
-    });
-    await panels.handle({ sessions: new Map(), account: { id: 1 } }, addSubmit.interaction);
-    assert.equal(addSubmit.replies[0].content, 'Opção adicionada e seu voto registrado.');
-    assert.equal(client.patches.length, 3);
+  const { interaction } = createInteraction({
+    customId: 'pia-poll:add:' + RECORDING_ID, modal: true, modalLabel: 'Meu nome',
+  });
+  interaction.reply = async () => { throw new Error('falha simulada no Discord'); };
+  await panels.handle({ sessions: new Map() }, interaction);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].winner.label, 'Meu nome');
+  assert.equal(getPersistedPollWinner(dir).kind, 'custom');
+});
 
-    const saved = read(recordingMetaPath(fixture.dir), null);
-    assert.equal(saved.poll.options.length, 3);
-    assert.equal(saved.poll.options[2].label, 'A Coroa Quebrada');
-    assert.deepEqual(saved.poll.options[2].voters, [USER_C]);
+test('toggles the season on a restored panel and reports a write failure without changing the display', async (t) => {
+  const { dir, meta, cleanup } = createFixtureDir({ processing: { status: 'waiting' } });
+  t.after(cleanup);
+  const runtime = { sessions: new Map(), account: { id: 1 } };
+  const client = createFakeClient();
+  const panels = new RecordingPanels(client, { resolveRecording: () => ({ dir, meta }) });
+  t.after(() => panels.close());
+  const customId = 'pia-rec:season:' + RECORDING_ID;
 
-    panels.close();
-  } finally {
-    fixture.cleanup();
-  }
+  const unauthorized = createInteraction({ customId, bot: true });
+  await panels.handle(runtime, unauthorized.interaction);
+  assert.match(unauthorized.replies[0].content, /não tem permissão/);
+  assert.equal(client.patches.length, 0);
+
+  const valid = createInteraction({ customId });
+  await panels.handle(runtime, valid.interaction);
+  assert.equal(read(recordingMetaPath(dir), null).seasonEnd, true);
+  assert.equal(client.patches[0].body.components[0].components[0].label, 'Temporada encerrada');
+
+  mkdirSync(recordingMetaPath(dir) + '.tmp');
+  const failed = createInteraction({ customId });
+  await panels.handle(runtime, failed.interaction);
+  assert.equal(failed.replies[0].content, 'Não foi possível atualizar a temporada. Tente novamente.');
+  assert.equal(client.patches.length, 1);
+  assert.equal(read(recordingMetaPath(dir), null).seasonEnd, true);
 });

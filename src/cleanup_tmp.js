@@ -1,14 +1,13 @@
 import { readdir, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
-import { recordingTracks } from './recording_format.js';
-import { read, root, snowflake } from './state.js';
+import { join } from 'node:path';
+import { needsLocalArchive, recordingLocalFiles } from './queue.js';
+import { read, root } from './state.js';
 
 const TEMP_PREFIXES = ['pia-media-', 'pia-artifact-']; // src/media.js e src/devices.js (mkdtemp)
 const UUID = /^[0-9a-f-]{36}$/;
 
 const list = async (dir) => { try { return await readdir(dir, { withFileTypes: true }); } catch { return []; } };
-const safeName = (name) => typeof name === 'string' && name !== '' && basename(name) === name && name !== '..' && name !== '.';
 
 // Limpeza de restos no boot. Loga só contagens (nunca caminhos) e nunca lança.
 // - Mídia: diretórios tmpdir()/pia-media-* e tmpdir()/pia-artifact-*. No boot não há
@@ -38,13 +37,8 @@ export async function cleanupOrphanTemp({ tmpDir = tmpdir(), dataDir = root, log
         if (!meta || meta.state === 'recording') continue; // sem metadado ou gravando: não é nosso
         for (const file of await list(dir))
           if (file.isFile() && file.name.endsWith('.partial.zip')) await remove(join(dir, file.name), 'partial');
-        if (meta.state !== 'uploaded') continue;
-        const files = [safeName(meta.name) && !meta.name.endsWith('.partial.zip') ? meta.name : null, 'pia.aup'];
-        for (const { id, filename } of recordingTracks({ ...meta, tracks: Array.isArray(meta.tracks) ? meta.tracks : [] })) {
-          if (snowflake.test(id)) files.push(id + '.pcm');
-          if (safeName(filename)) files.push(join('pia_data', filename));
-        }
-        for (const file of files.filter(Boolean)) await remove(join(dir, file), 'uploaded');
+        if (meta.state !== 'uploaded' || needsLocalArchive(meta)) continue;
+        for (const file of recordingLocalFiles(dir, meta)) await remove(file, 'uploaded');
       }
     }
   } catch { counts.errors += 1; }

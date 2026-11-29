@@ -37,13 +37,14 @@ test('closing panel expires at the exact deadline while keeping the duration and
   const expired = recordingPanel(done, null, end);
   assert.equal(expired.embeds[0].fields.find(field => field.name === 'Duração total').value, '01:00:00');
   assert.equal(expired.embeds[0].fields.find(field => field.name === 'Encerrada por').value, 'Autorecord');
-  assert.ok(expired.components[0].components.every(button => button.disabled));
+  assert.deepEqual(expired.components, []);
+  assert.equal(recordingPanel(done, null, end - 1).components[0].components[0].label, 'Manter temporada');
 });
 
 test('live panel announces the recording, keeps non-users out of training and links the privacy policy (RF10, CA26, parecer 4.14)', () => {
   const field = (result) => result.embeds[0].fields.find(({ name }) => name === 'Privacidade');
   const live = recordingPanel({ ...meta, state: 'recording' }, null, Date.now(), 'https://pia.travelrpg.com/qualquer');
-  assert.equal(live.embeds[0].title, '🔴 Gravação em andamento');
+  assert.equal(live.embeds[0].title, 'Gravação em andamento');
   const notice = field(live).value;
   // Redação 4.14 do parecer jurídico (Caminho A): terceiros fora do treinamento; contato por e-mail.
   assert.match(notice, /Este canal está sendo gravado pela PIA\. O áudio de cada participante vai para o Google Drive de quem configurou a gravação\. As vozes gravadas não são usadas para treinar modelos\. Se não quiser ser gravado, avise quem configurou a gravação ou saia do canal\. Dúvidas e pedidos: contato@travelrpg\.com\./);
@@ -59,6 +60,32 @@ test('live panel announces the recording, keeps non-users out of training and li
   assert.match(field(recordingPanel({ ...meta, state: 'recording' }, null, Date.now(), 'https://outro.example')).value,
     /https:\/\/outro\.example\/privacidade$/);
   assert.match(trainingNotice(), /\/privacidade$/);
-  assert.equal(field(recordingPanel({ ...meta, state: 'queued', editUntil, durationMs: 1000 }, null, Date.parse(editUntil))), undefined,
-    'painel encerrado não repete o aviso');
+  assert.equal(field(recordingPanel({ ...meta, state: 'queued', editUntil, durationMs: 1000 }, null, Date.parse(editUntil))).value,
+    trainingNotice(), 'painel encerrado preserva o aviso');
+});
+
+test('waiting and transcription show session context and progress only when reported', () => {
+  const base = { ...meta, state: 'uploaded', durationMs: 3600000, seasonEnd: true,
+    stoppedBy: { user: meta.requester }, note: 'Fim', notes: [{ text: 'Nota registrada', offsetMs: 2000 }] };
+  const waiting = recordingPanel({ ...base, processing: { status: 'waiting', waitingReason: 'active_recording' } });
+  assert.equal(waiting.embeds[0].title, 'Aguardando processamento');
+  assert.match(waiting.embeds[0].description, /outras gravações ativas/);
+  assert.equal(waiting.components[0].components[0].label, 'Temporada encerrada');
+
+  const panel = recordingPanel({ ...base, processing: {
+    status: 'processing', stage: 'Transcrever', phase: 'transcribe',
+    stages: { extract: 'completed', mix: 'completed', compile: 'completed', transcribe: 'current' },
+    progress: { completed: 2, total: 4, participantsCompleted: 1, participantsTotal: 2, participant: 'Ana' },
+  } });
+  const fields = Object.fromEntries(panel.embeds[0].fields.map(({ name, value }) => [name, value]));
+  assert.equal(fields['Duração total'], '01:00:00');
+  assert.equal(fields['Temporada'], 'Temporada encerrada');
+  assert.equal(fields['Motivo'], 'Fim');
+  assert.match(fields['Notas · 1'], /Nota registrada/);
+  const progress = fields['Progresso do processamento'];
+  assert.match(progress, /✅ Concluída · \*\*Junção dos áudios/);
+  assert.match(progress, /🔄 Em andamento .*2\/4 faixas .*1\/2 participantes .*Ana/);
+  assert.match(progress, /⏳ Aguardando · \*\*Resumos e sugestões de nome/);
+  assert.doesNotMatch(progress, /%/);
+  assert.doesNotMatch(JSON.stringify(panel.components), /pia-rec:title/);
 });
