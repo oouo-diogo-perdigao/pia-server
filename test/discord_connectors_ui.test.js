@@ -52,6 +52,7 @@ class Element {
 function simulate(handler, status = {}) {
   const focus = { active: null };
   const makeElement = (tag) => new Element(tag, focus);
+  const body = makeElement('body');
   const nodes = new Map(Array.from(html.matchAll(/<(\w+)[^>]*?\bid="([^"]+)"[^>]*>/g), ([markup, tag, id]) => {
     const node = makeElement(tag);
     node.type = markup.match(/\btype="([^"]+)"/)?.[1] || '';
@@ -80,6 +81,7 @@ function simulate(handler, status = {}) {
     fetch: api, location, URLSearchParams, Option: class { constructor(text, value) { this.text = text; this.value = value; } },
     window: { addEventListener() {}, confirm: () => true },
     document: {
+      body, get activeElement() { return focus.active ?? body; },
       getElementById: element, createElement: makeElement, addEventListener() {}, querySelector: () => null,
       querySelectorAll: (selector) => selector === '[data-connector]' ? connectors : selector.startsWith('aside ') ? links : [],
     },
@@ -341,9 +343,16 @@ test('resposta pendente do Discord não afeta foco nem token quando o card é re
   const oldToggle = eye(first);
   oldToggle.focus();
   const revealing = oldToggle.click();
-  const removing = button(first, 'Remover bot').click();
+  const remove = button(first, 'Remover bot');
+  remove.focus();
+  const cancelled = remove.click();
+  page.element('discord-confirm').close('cancel');
+  await cancelled;
+  assert.equal(page.focus.active, remove);
+  const removing = remove.click();
   page.element('discord-confirm').close('confirm');
   await removing;
+  assert.equal(page.focus.active, page.element('refresh-discord-bots'));
   const [remaining] = page.element('discord-bots').children;
   const remainingToggle = eye(remaining);
   remainingToggle.focus();

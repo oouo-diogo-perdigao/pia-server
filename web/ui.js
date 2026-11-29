@@ -436,11 +436,13 @@ function discordField(label, field) {
 }
 
 function wireDiscordAction(button, action, { pending, success, failure, reload = true, confirm }) {
+  let running = false;
   button.onclick = async () => {
-    if (button.disabled) return;
-    button.disabled = true;
+    if (running || button.disabled) return;
+    running = true;
     try {
       if (confirm && !await confirm()) return;
+      button.disabled = true;
       say(pending);
       if (!await action()) {
         say('');
@@ -451,7 +453,11 @@ function wireDiscordAction(button, action, { pending, success, failure, reload =
     } catch {
       say(failure);
     } finally {
+      running = false;
       button.disabled = false;
+      if (confirm && discordIsActive() && !element('panel').hidden && document.activeElement === document.body) {
+        (button.isConnected ? button : element('refresh-discord-bots')).focus();
+      }
     }
   };
 }
