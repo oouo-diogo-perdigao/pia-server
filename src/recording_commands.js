@@ -7,7 +7,7 @@ import { pool } from './db.js';
 import { recordings } from './queue.js';
 import { validateRules } from './state.js';
 
-const guildOnly = (name, description) => new SlashCommandBuilder().setName(name).setDescription(description).setContexts(0);
+const guildOnly = (name, description) => new SlashCommandBuilder().setName(name).setDescription(description).setContexts(0).setIntegrationTypes(0);
 const adminOnly = (name, description) => guildOnly(name, description).setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
 const voice = (option) => option.setName('channel').setDescription('Canal de voz')
   .addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice);
@@ -50,7 +50,7 @@ export async function registerRecordingCommands(client) {
   // Upsert each owned command. Other commands, including /link, stay registered.
   for (const command of recordingCommands) await client.rest.post(route, { body: command });
   // A previous release also published server-scoped commands. Their schemas
-  // take precedence over the global copies and need the new code option too.
+  // take precedence over the global copies.
   for (const guild of client.guilds?.cache.values() || []) {
     const local = Routes.applicationGuildCommands(client.application.id, guild.id);
     const installed = new Set((await client.rest.get(local)).map(({ name }) => name));
@@ -63,7 +63,7 @@ export async function registerRecordingCommands(client) {
 }
 
 const isAdmin = (interaction) => Boolean(interaction.memberPermissions?.has(PermissionFlagsBits.Administrator));
-const ownChannel = (interaction) => interaction.guild.voiceStates.cache.get(interaction.user.id)?.channel;
+const ownChannel = (interaction) => interaction.guild?.voiceStates.cache.get(interaction.user.id)?.channel;
 const guildRules = (rules, guildId) => rules.filter((rule) => rule.guildId === guildId);
 const lines = (items, empty) => items.length ? items.join('\n').slice(0, 1950) : empty;
 
@@ -79,18 +79,22 @@ async function changeRules(runtime, account, interaction) {
   const channel = interaction.options.getChannel('channel');
   const id = account.id;
   if (action === 'view') {
-    const { rows: [account] } = await pool.query('SELECT rules FROM pia_server.accounts WHERE id=$1', [id]);
     return lines(guildRules(account.rules, guildId).map((rule) =>
       '<#' + rule.channelId + '> · aviso <#' + rule.noticeChannelId + '> · mín. ' + rule.minPeople +
       (rule.triggerUsers.length ? ' · gatilhos ' +
         rule.triggerUsers.map((user) => '<@' + user + '>').join(', ') : '')), 'Nenhuma regra neste servidor.');
   }
-  const knownChannels = action === 'prune' ? await interaction.guild.channels.fetch() : null;
+  const knownChannels = action === 'prune' ? await interaction.client.guilds.fetch(guildId).then((guild) => guild.channels.fetch()) : null;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const { rows: [account] } = await client.query('SELECT rules FROM pia_server.accounts WHERE id=$1 FOR UPDATE', [id]);
-    const rules = account.rules.filter((rule) => rule.guildId !== guildId ||
+    const { rows: [current] } = await client.query(`SELECT a.rules AS legacy_rules,l.rules
+      FROM pia_server.discord_guild_links l JOIN pia_server.accounts a ON a.id=l.account_id
+      WHERE l.guild_id=$1 AND l.bot_account_id=$2 AND l.bot_slot=$3 AND l.account_id=$4
+      FOR UPDATE OF l,a`, [guildId, runtime.account.id, runtime.slot, id]);
+    if (!current) throw new Error('Vincule o servidor com /bless antes de configurar regras.');
+    const previous = runtime.slot === 'primary' ? current.legacy_rules : current.rules ?? [];
+    const rules = previous.filter((rule) => rule.guildId !== guildId ||
       (knownChannels ? knownChannels.has(rule.channelId) && knownChannels.has(rule.noticeChannelId) : rule.channelId !== channel.id));
     if (action === 'on') {
       const notice = interaction.options.getChannel('notice', true);
@@ -99,10 +103,15 @@ async function changeRules(runtime, account, interaction) {
         minPeople: interaction.options.getInteger('minimum') ?? 2, triggerUsers: trigger ? [trigger.id] : [],
         emptySeconds: 30 });
     }
-    await client.query('UPDATE pia_server.accounts SET rules=$2 WHERE id=$1', [id, JSON.stringify(validateRules(rules))]);
+    const validated = JSON.stringify(validateRules(rules));
+    if (runtime.slot === 'primary')
+      await client.query('UPDATE pia_server.accounts SET rules=$2 WHERE id=$1', [id, validated]);
+    else
+      await client.query(`UPDATE pia_server.discord_guild_links SET rules=$4
+        WHERE guild_id=$1 AND bot_account_id=$2 AND bot_slot=$3`, [guildId, runtime.account.id, runtime.slot, validated]);
     await client.query('COMMIT');
     runtime.setDestinations(new Map(runtime.destinations).set(guildId, { ...account, rules }));
-    return action === 'prune' ? 'Regras removidas: ' + (account.rules.length - rules.length) + '.' : 'Regra atualizada.';
+    return action === 'prune' ? 'Regras removidas: ' + (previous.length - rules.length) + '.' : 'Regra atualizada.';
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
 }
@@ -200,8 +209,10 @@ async function run(runtime, interaction) {
   if (['bless', 'unbless', 'autorecord', 'bot-profile', 'server-settings'].includes(command) && !admin)
     throw new Error('Este comando exige permissão de administrador.');
   if (command === 'bless') {
-    const token = await requestGuildLink(runtime.account.id, guildId, userId, interaction.guild.name, () =>
-      interaction.editReply({ content: 'Servidor abençoado e vinculado à sua conta PIA.', components: [] }), runtime.slot);
+    const guild = interaction.guild?.name ? interaction.guild : await interaction.client.guilds.fetch(guildId).catch(() => null);
+    if (!guild?.name) throw new Error('Adicione este bot ao servidor Discord e tente /bless novamente.');
+    const token = await requestGuildLink(runtime.account.id, guildId, userId, guild.name, () =>
+      interaction.editReply({ content: 'Servidor abençoado e vinculado à sua conta PIA.', components: [] }), runtime.slot, runtime.client.user?.id);
     return {
       content: 'Abra a PIA Server para confirmar o vínculo deste servidor. O botão é privado e expira em 10 minutos.',
       components: [{ type: ComponentType.ActionRow, components: [{

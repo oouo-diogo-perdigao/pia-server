@@ -40,6 +40,21 @@ export async function migrate() {
     ALTER TABLE pia_server.accounts ADD COLUMN IF NOT EXISTS recording_drive_account text;
     ALTER TABLE pia_server.accounts ADD COLUMN IF NOT EXISTS discord_dark_token text;
     ALTER TABLE pia_server.accounts ADD COLUMN IF NOT EXISTS discord_dark_bot_id text UNIQUE;
+    ALTER TABLE pia_server.accounts ADD COLUMN IF NOT EXISTS discord_bot_name text;
+    CREATE TABLE IF NOT EXISTS pia_server.discord_bots (
+      account_id bigint NOT NULL REFERENCES pia_server.accounts(id) ON DELETE CASCADE,
+      slot text NOT NULL, name text NOT NULL, token text NOT NULL, discord_id text NOT NULL UNIQUE,
+      PRIMARY KEY (account_id, slot)
+    );
+    WITH migrated AS (
+      INSERT INTO pia_server.discord_bots(account_id, slot, name, token, discord_id)
+      SELECT id, 'dark', 'PIA Darth', discord_dark_token, discord_dark_bot_id
+      FROM pia_server.accounts WHERE discord_dark_token IS NOT NULL AND discord_dark_bot_id IS NOT NULL
+      ON CONFLICT (account_id, slot) DO UPDATE SET slot=EXCLUDED.slot
+      RETURNING account_id
+    )
+    UPDATE pia_server.accounts SET discord_dark_token=NULL, discord_dark_bot_id=NULL
+    WHERE id IN (SELECT account_id FROM migrated);
     CREATE TABLE IF NOT EXISTS pia_server.discord_guild_links (
       guild_id text NOT NULL, bot_account_id bigint NOT NULL REFERENCES pia_server.accounts(id) ON DELETE CASCADE,
       account_id bigint NOT NULL REFERENCES pia_server.accounts(id) ON DELETE CASCADE,
@@ -57,6 +72,12 @@ export async function migrate() {
       END IF;
     END $guild_links$;
     ALTER TABLE pia_server.discord_guild_links ADD COLUMN IF NOT EXISTS access_roles text[] NOT NULL DEFAULT ARRAY[]::text[];
+    ALTER TABLE pia_server.discord_guild_links ADD COLUMN IF NOT EXISTS guild_name text;
+    ALTER TABLE pia_server.discord_guild_links ADD COLUMN IF NOT EXISTS default_channel_id text;
+    ALTER TABLE pia_server.discord_guild_links ADD COLUMN IF NOT EXISTS rules jsonb;
+    UPDATE pia_server.discord_guild_links l SET rules=COALESCE(
+      (SELECT jsonb_agg(rule) FROM jsonb_array_elements(a.rules) rule WHERE rule->>'guildId'=l.guild_id), '[]'::jsonb)
+      FROM pia_server.accounts a WHERE a.id=l.account_id AND l.bot_slot='dark' AND l.rules IS NULL;
     CREATE TABLE IF NOT EXISTS pia_server.discord_link_requests (
       digest text PRIMARY KEY, guild_id text NOT NULL, discord_user text NOT NULL,
       bot_account_id bigint NOT NULL REFERENCES pia_server.accounts(id) ON DELETE CASCADE,

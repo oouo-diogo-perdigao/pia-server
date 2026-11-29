@@ -167,8 +167,43 @@ export async function botCredential(account, provider) {
   return { token: settings[provider === 'discord' ? 'DISCORD_BOT_TOKEN' : 'TAVERNS_BOT_TOKEN'] || '' };
 }
 
+const parseDiscordDestination = (value) => typeof value === 'string' &&
+  /^(primary|dark|[0-9a-f-]{36}):(\d{17,20})$/.exec(value);
+
+async function discordPublicationRuntime(account, selection) {
+  if (selection) {
+    const [, slot, guildId] = selection;
+    const { rows: [destination] } = await pool.query(`SELECT l.default_channel_id,
+        CASE WHEN l.bot_slot='primary' THEN a.discord_token ELSE b.token END AS token
+      FROM pia_server.discord_guild_links l
+      JOIN pia_server.accounts a ON a.id=l.bot_account_id
+      LEFT JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
+      WHERE l.bot_account_id=$1 AND l.account_id=$1 AND l.bot_slot=$2 AND l.guild_id=$3`, [account.id, slot, guildId]);
+    if (!destination?.token || !destination.default_channel_id) throw new Error('O destino Discord perdeu o vínculo ou o canal padrão.');
+    return { config: { destination: slot + ':' + guildId }, settings: {
+      DISCORD_BOT_TOKEN: unseal(destination.token), DISCORD_CHANNEL_ID: destination.default_channel_id,
+    } };
+  }
+  const { rows } = await pool.query(`SELECT l.bot_slot,l.guild_id,l.guild_name,l.default_channel_id,
+      CASE WHEN l.bot_slot='primary' THEN COALESCE(a.discord_bot_name,'PIA') ELSE b.name END AS bot_name
+    FROM pia_server.discord_guild_links l
+    JOIN pia_server.accounts a ON a.id=l.bot_account_id
+    LEFT JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
+    WHERE l.bot_account_id=$1 AND l.account_id=$1 AND l.default_channel_id IS NOT NULL
+      AND CASE WHEN l.bot_slot='primary' THEN a.discord_token IS NOT NULL ELSE b.token IS NOT NULL END
+    ORDER BY bot_name,l.guild_name,l.guild_id`, [account.id]);
+  return { settings: {}, config: { destinations: rows.map((row) => ({
+    channel: row.bot_slot + ':' + row.guild_id, guild: row.guild_id,
+    guild_name: (row.guild_name || row.guild_id) + ' · ' + row.bot_name, name: row.default_channel_id,
+  })) } };
+}
+
 export async function runtime(account, provider, identity) {
   if (!providers.includes(provider)) throw new Error('Conector inválido.');
+  if (provider === 'discord' && identity) {
+    const selection = parseDiscordDestination(identity);
+    if (identity === 'destinations' || selection) return discordPublicationRuntime(account, selection);
+  }
   const state = await registry(account);
   const section = 'Connectors/' + provider;
   const config = structuredClone(state.documents[section] || { accounts: [] });

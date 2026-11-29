@@ -2,8 +2,43 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateRules } from '../src/state.js';
 import { EventEmitter } from 'node:events';
+import { Collection } from 'discord.js';
 import { VoiceConnectionStatus } from '@discordjs/voice';
-import { DiscordRecorder, positionForFrame } from '../src/recorder.js';
+import { DiscordRecorder, Recording, positionForFrame } from '../src/recorder.js';
+
+test('recording ends immediately when the last human leaves', () => {
+  const recording = Object.assign(Object.create(Recording.prototype), {
+    channel: { members: new Collection([['bot', { user: { bot: true } }]]) },
+    finish(reason) { this.reason = reason; },
+  });
+  recording.checkAttendance();
+  assert.match(recording.reason, /sem participantes/);
+});
+
+test('two minutes with one human must be continuous, regardless of other bots', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const member = { user: { bot: false } };
+  const members = new Collection([['one', member], ['bot', { user: { bot: true } }]]);
+  const recording = Object.assign(Object.create(Recording.prototype), {
+    channel: { members },
+    syncMembers: () => false,
+    finish(reason) { this.reason = reason; },
+  });
+  recording.checkAttendance();
+  t.mock.timers.tick(90000);
+  members.set('two', member);
+  recording.checkAttendance();
+  t.mock.timers.tick(30000);
+  assert.equal(recording.reason, undefined);
+
+  members.delete('two');
+  recording.checkAttendance();
+  t.mock.timers.tick(119999);
+  recording.checkAttendance();
+  assert.equal(recording.reason, undefined);
+  t.mock.timers.tick(1);
+  assert.match(recording.reason, /dois minutos/);
+});
 
 test('tracks place later speakers and longer pauses on the session clock', () => {
   assert.equal(positionForFrame(0, 1020, 960), 48000);

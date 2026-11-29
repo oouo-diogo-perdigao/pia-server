@@ -1,6 +1,49 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { recordingCommands, registerRecordingCommands, visibleRecordings, wave } from '../src/recording_commands.js';
+import { pool } from '../src/db.js';
+import { handleRecordingCommand, recordingCommands, registerRecordingCommands, visibleRecordings, wave } from '../src/recording_commands.js';
+
+test('/bless without a cached guild returns an installation instruction if Discord cannot find it', async () => {
+  const replies = [];
+  const guildId = '100000000000000001';
+  const interaction = {
+    guildId, guild: null, user: { id: '100000000000000002' }, commandName: 'bless',
+    inGuild: () => true, memberPermissions: { has: () => true }, deferred: true,
+    deferReply: async () => {},
+    editReply: async (reply) => replies.push(reply),
+    client: { guilds: { fetch: async (id) => {
+      assert.equal(id, guildId);
+      throw new Error('Unknown Guild');
+    } } },
+  };
+  await handleRecordingCommand({}, interaction);
+  assert.match(replies[0].content, /Adicione este bot ao servidor Discord/);
+});
+
+test('/bless fetches the uncached guild and creates a private request for the selected bot', async (t) => {
+  const guildId = '100000000000000001';
+  const userId = '100000000000000002';
+  const botId = '100000000000000003';
+  const queries = [];
+  t.mock.method(pool, 'connect', async () => ({
+    async query(sql, args) {
+      queries.push({ sql, args });
+      return { rows: [{ discord_id: botId }], rowCount: 0 };
+    },
+    release() {},
+  }));
+  const replies = [];
+  await handleRecordingCommand({ account: { id: '1' }, slot: 'dark', client: { user: { id: botId } } }, {
+    guildId, guild: null, user: { id: userId }, commandName: 'bless',
+    inGuild: () => true, memberPermissions: { has: () => true }, deferred: true,
+    deferReply: async ({ flags }) => assert.equal(flags, 64),
+    editReply: async (reply) => replies.push(reply),
+    client: { guilds: { fetch: async () => ({ name: 'Campanha' }) } },
+  });
+  const request = queries.find(({ sql }) => sql.includes('INSERT INTO pia_server.discord_link_requests'));
+  assert.deepEqual(request.args.slice(1), [guildId, userId, '1', 'Campanha', 'dark']);
+  assert.match(replies[0].components[0].components[0].url, /\/discord\/bless\/[\w-]{43}$/);
+});
 
 test('registers recording commands without replacing commands like /link', async () => {
   const requests = [];
