@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { workspaceHtml } from '../src/workspace_ui.js';
 
+const html = workspaceHtml(readFileSync(new URL('../web/index.html', import.meta.url), 'utf8'));
+
 function createFakeDom(initialHash = '#recordings') {
   const byId = new Map();
   let focusedEl = null;
@@ -71,28 +73,9 @@ function createFakeDom(initialHash = '#recordings') {
     return el;
   }
 
-  const allIds = [
-    'feedback', 'login', 'panel', 'page-title', 'account', 'account-email', 'account-initial',
-    'account-picture', 'account-menu', 'devices', 'drive-picker',
-    'drive-account', 'drive-path', 'drive-folders', 'drive-more', 'drive-picker-feedback',
-    'drive-new-folder', 'drive-create', 'drive-select', 'drive-close', 'drive-google-settings',
-    'prepare-device-drive', 'mcp-expiration', 'mcp-custom-expiration', 'mcp-days', 'mcp',
-    'mcp-issued-expiration', 'mcp-revoke', 'token', 'logout', 'gmail-watch', 'calendar-watch',
-    'calendar-lead', 'secretary-save', 'secretary-error', 'storage-account', 'storage-name',
-    'storage-type', 'storage-endpoint', 'storage-public', 'storage-bucket', 'storage-region',
-    'storage-color', 'storage-access', 'storage-secret', 'storage-reveal', 'storage-default',
-    'storage-save', 'storage-remove', 'discord-state', 'discord-bots', 'discord-bots-status',
-    'refresh-discord-bots', 'discord-new-name', 'discord-new-token', 'discord-new-token-reveal', 'add-discord-bot',
-    'taverns-token', 'taverns-reveal', 'taverns-state', 'taverns-save',
-    'taverns-remove', 'taverns-destination', 'taverns-test',
-    'admin', 'admin-link', 'admin-denied', 'admin-vpn-blocked', 'admin-retry',
-    'admin-blocked-feedback', 'admin-content', 'admin-add-form', 'email', 'admin-email-error',
-    'add-account', 'admin-feedback', 'admin-refresh', 'admin-accounts-status', 'admin-accounts',
-    'recordings-processing', 'processing-loading', 'processing-plan-notice', 'processing-standard',
-    'processing-pro', 'processing-saved-mode', 'processing-mode-group', 'processing-mode-local',
-    'processing-mode-server', 'processing-prerequisites', 'save-processing-mode', 'processing-feedback',
-  ];
-  for (const id of allIds) makeEl('div', id);
+  for (const [tag, name, id] of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
+    makeEl(name, id).hidden = /\bhidden\b/.test(tag);
+  }
   byId.get('admin').hidden = true;
   byId.get('admin-link').hidden = true;
   byId.get('admin-denied').hidden = true;
@@ -130,7 +113,7 @@ function createFakeDom(initialHash = '#recordings') {
   });
 
   const document = {
-    getElementById: (id) => byId.get(id) || makeEl('div', id),
+    getElementById: (id) => byId.get(id) || null,
     createElement: (tag) => makeEl(tag),
     querySelectorAll(selector) {
       if (selector === 'aside a.rail-icon:not([hidden])') return railLinks.filter((l) => !l.hidden);
@@ -182,7 +165,6 @@ async function loadUiWithMocks(handlers, initialHash = '#recordings') {
 }
 
 test('HTML template: workspaceHtml renderiza seções de processamento Pro e admin VPN sem erros', () => {
-  const html = workspaceHtml(readFileSync(new URL('../web/index.html', import.meta.url), 'utf8'));
   assert.match(html, /id="recordings-processing"/);
   assert.match(html, /id="processing-mode-local"/);
   assert.match(html, /id="processing-mode-server"/);
@@ -319,7 +301,7 @@ test('C2: conta Pro salva modo, acessa regras pelos Conectores e trata mudança 
   };
   let postModeResponse = { body: { pro: true, server_processing: true } };
 
-  const { dom, ui } = await loadUiWithMocks({
+  const { dom, ui, calls } = await loadUiWithMocks({
     '/api/status': () => ({ body: statusPayload }),
     '/api/devices': { body: [] },
     'POST /api/recordings/processing-mode': () => postModeResponse,
@@ -348,7 +330,9 @@ test('C2: conta Pro salva modo, acessa regras pelos Conectores e trata mudança 
   assert.equal(dom.el('processing-feedback').textContent, 'Modo de processamento salvo.');
   assert.equal(dom.el('save-processing-mode').disabled, true);
 
-  // Simular tentativa de mudança que retorna 403 (rebaixado)
+  // Simular um rascunho no Taverns e uma mudança de modo que retorna 403 (rebaixado)
+  const tavernsDraft = '11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222';
+  dom.el('taverns-destination').value = tavernsDraft;
   dom.el('processing-mode-server').checked = false;
   dom.el('processing-mode-local').checked = true;
   dom.el('processing-mode-local').onchange();
@@ -360,4 +344,8 @@ test('C2: conta Pro salva modo, acessa regras pelos Conectores e trata mudança 
   assert.equal(dom.el('processing-pro').hidden, true);
   assert.equal(dom.el('processing-plan-notice').hidden, false);
   assert.equal(dom.el('processing-plan-notice').textContent, 'Seu plano mudou. Novas gravações serão processadas somente localmente.');
+  assert.equal(dom.el('taverns-destination').value, tavernsDraft);
+  assert.deepEqual(calls.filter((call) => call.method === 'POST').map((call) => call.url), [
+    '/api/recordings/processing-mode', '/api/recordings/processing-mode',
+  ]);
 });

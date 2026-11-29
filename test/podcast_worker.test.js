@@ -20,3 +20,21 @@ test('passes the recording request over stdin and consumes only structured worke
   assert.deepEqual(result, { action: 'prepare', recordingId: 'fixture-1' });
   assert.deepEqual(stages, ['Transcrever']);
 });
+
+test('forwards indexed stages and progress through both callback forms and accepts verbose worker output', async () => {
+  const worker = createPodcastWorker({ command: process.execPath, args: ['-e', `
+    process.stdin.resume();
+    process.stdin.on('end', () => {
+      console.log(JSON.stringify({ event: 'checkpoint', padding: 'x'.repeat(300 * 1024) }));
+      console.log(JSON.stringify({ event: 'stage', stage: 'Transcrever', index: 4 }));
+      console.log(JSON.stringify({ event: 'progress', stageIndex: 4, completed: 1, total: 3, participant: 'Ana' }));
+      console.log(JSON.stringify({ event: 'result', result: { statePath: 'state.json' } }));
+    });
+  `] });
+  const events = [];
+  const onStage = (stage, index) => events.push([stage, index]);
+  const onProgress = ({ stageIndex, completed, total, participant }) => events.push([stageIndex, completed, total, participant]);
+  assert.deepEqual(await worker.prepare({ recordingId: 'a' }, { onStage, onProgress }), { statePath: 'state.json' });
+  assert.deepEqual(await worker.prepare({ recordingId: 'b' }, onStage, onProgress), { statePath: 'state.json' });
+  assert.deepEqual(events, [['Transcrever', 4], [4, 1, 3, 'Ana'], ['Transcrever', 4], [4, 1, 3, 'Ana']]);
+});
