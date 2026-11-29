@@ -4,6 +4,7 @@
 
 ### 0007 — Processamento e histórico de sessões
 
+- O proxy de áudio Suno reutiliza um buffer de leitura durante o download. Os testes medem seu pico de memória e conferem os bytes recebidos de uma origem HTTPS quando o cliente lê devagar.
 - O servidor envia o ZIP bruto ao Drive do bot e o mantém disponível enquanto a sessão aguarda ou é processada. A preparação começa quando todas as gravações ativas terminam.
 - O painel do Discord mostra as etapas de áudio, transcrição e resumo. A primeira escolha válida entre três sugestões e o nome personalizado encerra a enquete e inicia a publicação. A temporada pode ser alterada até essa escolha.
 - A aba Gravações reúne o modo de processamento e o histórico das sessões publicadas, com título, campanha, destino e links para os arquivos disponíveis.
