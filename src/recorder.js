@@ -3,7 +3,6 @@ import { editWindowMs, RecordingPanels } from './recording_panel.js';
 import { recordingFolder, recordingName } from './recording_format.js';
 import { guildAccount } from './discord_guild_links.js';
 import { handleRecordingCommand, recordingCommands, registerRecordingCommands } from './recording_commands.js';
-import { linkDiscordChannel } from './connectors.js';
 import { mkdirSync, closeSync, ftruncateSync, openSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -23,8 +22,46 @@ function usesServerProcessing(account) {
   return Boolean(account.pro && account.server_processing);
 }
 
-function hasRecordingDestination(account) {
-  return usesServerProcessing(account) || Boolean(account.drive_refresh && recordingFolder(account));
+function botFolder(account) {
+  return Object.hasOwn(account, 'bot_recording_folder_id')
+    ? (account.bot_recording_folder_id || null)
+    : (recordingFolder(account) || null);
+}
+
+function botDriveAccount(account) {
+  return Object.hasOwn(account, 'bot_recording_drive_account')
+    ? (account.bot_recording_drive_account || null)
+    : (account.recording_drive_account || null);
+}
+
+export function hasRecordingDestination(account) {
+  if (!account) return false;
+  return usesServerProcessing(account) ||
+    (Boolean(botFolder(account)) && (Object.hasOwn(account, 'drive_ready') ? Boolean(account.drive_ready) : Boolean(account.drive_refresh)));
+}
+
+export function memberHasRole(member, roleId) {
+  if (!member || member.user?.bot || !roleId) return false;
+  const roles = member.roles;
+  if (Array.isArray(roles)) return roles.includes(roleId);
+  if (roles instanceof Set) return roles.has(roleId);
+  return Boolean(roles?.cache?.has(roleId));
+}
+
+export function memberMatchesTrigger(member, rule) {
+  if (!member || member.user?.bot || !rule) return false;
+  const memberId = member.id || member.user?.id;
+  if (memberId && Array.isArray(rule.triggerUsers) && rule.triggerUsers.includes(memberId)) return true;
+  if (Array.isArray(rule.triggerRoles) && rule.triggerRoles.some((roleId) => memberHasRole(member, roleId))) return true;
+  return false;
+}
+
+const humanMembers = (channel) => channel.members.filter((member) => !member.user?.bot);
+
+function meetsRecordingRule(humans, rule, requester) {
+  const hasTriggers = rule.triggerUsers?.length || rule.triggerRoles?.length;
+  return humans.size >= rule.minPeople &&
+    (Boolean(requester) || !hasTriggers || humans.some((member) => memberMatchesTrigger(member, rule)));
 }
 
 export function silenceAction(elapsed) {
@@ -56,7 +93,7 @@ export class Recording {
     this.folder = join(root, String(account.id), id);
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
     this.meta = { id, name, channelId: rule.channelId, guildId: rule.guildId, startedAt: date.toISOString(),
-      folderId: recordingFolder(account), driveAccount: account.recording_drive_account || null,
+      folderId: botFolder(account), driveAccount: botDriveAccount(account),
       state: 'recording', tracks: [], usernames: {}, members: {},
       processingMode: usesServerProcessing(account) ? 'server' : 'local',
       botAccountId: runtime.account.id, botSlot: runtime.slot, noticeChannelId: notice.channelId, panelMessageId: notice.id,
@@ -80,7 +117,7 @@ export class Recording {
     let changed = false;
     const present = new Set();
     for (const [id, member] of this.channel.members) {
-      if (member.user.bot) continue;
+      if (member.user?.bot) continue;
       present.add(id);
       const entry = this.meta.members[id];
       if (!entry || entry.leftAt) {
@@ -98,23 +135,25 @@ export class Recording {
 
   checkAttendance() {
     if (this.closed) return;
-    const humans = this.channel.members.filter((member) => !member.user.bot).size;
-    if (humans !== 1) {
-      clearTimeout(this.singlePlayerTimer);
-      this.singlePlayerTimer = null;
-      if (humans === 0) this.finish('Canal de voz sem participantes.');
-    } else if (!this.singlePlayerTimer) {
-      this.singlePlayerTimer = setTimeout(() => {
-        this.singlePlayerTimer = null;
-        if (this.closed) return;
-        const remaining = this.channel.members.filter((member) => !member.user.bot).size;
-        if (remaining <= 1) {
-          if (this.syncMembers()) this.persist();
-          this.finish(remaining ? 'Apenas um participante por dois minutos.' : 'Canal de voz sem participantes.');
-        }
-      }, SINGLE_PLAYER_MS);
-      this.singlePlayerTimer.unref();
-    }
+    const humans = humanMembers(this.channel).size;
+    if (this.attendanceTimer && this.attendanceCount === humans) return;
+    clearTimeout(this.attendanceTimer);
+    this.attendanceTimer = null;
+    if (humans > 1) return;
+
+    const reason = humans === 0 ? 'Canal de voz sem participantes.' : 'Apenas um participante por dois minutos.';
+    const emptyWait = this.meta?.requester ? 0 : (this.rule?.emptySeconds ?? 30) * 1000;
+    const wait = humans === 1 ? SINGLE_PLAYER_MS : emptyWait;
+    if (!wait) { this.finish(reason); return; }
+    this.attendanceCount = humans;
+    this.attendanceTimer = setTimeout(() => {
+      this.attendanceTimer = null;
+      if (this.closed) return;
+      if (humanMembers(this.channel).size !== humans) { this.checkAttendance(); return; }
+      if (this.syncMembers()) this.persist();
+      this.finish(reason);
+    }, wait);
+    this.attendanceTimer.unref();
   }
 
   checkSilence() {
@@ -175,7 +214,7 @@ export class Recording {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.silenceTimer);
-    clearTimeout(this.singlePlayerTimer);
+    clearTimeout(this.attendanceTimer);
     clearInterval(this.panelTimer);
     const samples = Math.floor((performance.now() - this.started) * RATE / 1000);
     this.meta.tracks = [];
@@ -235,8 +274,8 @@ export class DiscordRecorder {
       });
     });
     this.client.on(Events.VoiceStateUpdate, (before, after) => {
-      if (before.channelId === after.channelId || after.member?.user.bot) return;
-      this.evaluate(after.channelId, after.id);
+      if (before.channelId === after.channelId || after.member?.user?.bot || before.member?.user?.bot) return;
+      this.evaluate();
     });
     this.client.on(Events.InteractionCreate, (interaction) => {
       if (interaction.isButton() || interaction.isModalSubmit()) {
@@ -244,34 +283,23 @@ export class DiscordRecorder {
         return;
       }
       if (!interaction.isChatInputCommand()) return;
-      if (interaction.commandName === 'link') void this.linkChannel(interaction);
-      else if (recordingCommands.some(({ name }) => name === interaction.commandName))
+      if (recordingCommands.some(({ name }) => name === interaction.commandName))
         void handleRecordingCommand(this, interaction);
     });
     this.client.on(Events.Error, () => { this.error = 'Conexão com Discord interrompida.'; });
     this.client.login(token).catch(() => { this.error = 'O Discord recusou a conexão do bot.'; });
   }
 
-  async linkChannel(interaction) {
-    try {
-      await interaction.deferReply({ flags: 64 });
-      await linkDiscordChannel(this.account, interaction);
-      await interaction.editReply('Canal vinculado à PIA Server. DISCORD_CHANNEL_ID=' + interaction.channelId);
-    } catch (error) {
-      const message = error.code ? 'Não foi possível vincular o canal.' : error.message;
-      if (interaction.deferred) await interaction.editReply(message).catch(() => {});
-    }
-  }
-
   setDestinations(destinations) {
     const signature = (routes) => JSON.stringify([...routes].sort(([a], [b]) => a.localeCompare(b))
-      .map(([guild, account]) => [guild, account.id, recordingFolder(account), account.recording_drive_account, Boolean(account.drive_refresh), usesServerProcessing(account), account.default_channel_id, account.rules]));
+      .map(([guild, account]) => [guild, account.id, botFolder(account), botDriveAccount(account),
+        hasRecordingDestination(account), usesServerProcessing(account), account.default_channel_id, account.rules]));
     const changed = signature(this.destinations) !== signature(destinations);
     this.destinations = destinations;
     if (changed) this.evaluate();
   }
 
-  evaluate(joinedChannel, joinedUser) {
+  evaluate() {
     if (this.closed || !this.client.isReady()) return;
     const rules = new Map([...this.destinations].flatMap(([guild, account]) =>
       account.rules.filter((rule) => rule.guildId === guild).map((rule) => [rule.channelId, rule])));
@@ -281,6 +309,7 @@ export class DiscordRecorder {
       const rule = recording.meta.requester || destination?.id !== recording.accountId
         ? recording.rule : rules.get(channelId);
       if (!rule) { recording.finish('Regra de gravação desativada.', { label: 'Autorecord' }); continue; }
+      recording.rule = rule;
       const changed = recording.syncMembers();
       if (changed) recording.persist();
       recording.checkAttendance();
@@ -288,14 +317,13 @@ export class DiscordRecorder {
     }
     for (const rule of rules.values()) {
       const account = this.destinations.get(rule.guildId);
-      if (!hasRecordingDestination(account)) continue;
       const channel = this.client.channels.cache.get(rule.channelId);
       if (!channel?.isVoiceBased() || channel.guildId !== rule.guildId) continue;
-      const humans = channel.members.filter((member) => !member.user.bot);
+      const humans = humanMembers(channel);
       if (!humans.size) this.blocked.delete(rule.channelId);
+      if (!hasRecordingDestination(account)) continue;
       if (this.guildBusy(rule.guildId) || this.blocked.has(rule.channelId) || recordingChannels.has(channel.id)) continue;
-      if (humans.size < rule.minPeople) continue;
-      if (rule.triggerUsers.length && (joinedChannel !== rule.channelId || !rule.triggerUsers.includes(joinedUser))) continue;
+      if (!meetsRecordingRule(humans, rule)) continue;
       this.pending.add(rule.guildId);
       this.start(account, rule, channel).catch(() => {
         this.error = 'Não foi possível iniciar. Confira acesso ao canal de voz e de aviso.';
@@ -357,7 +385,7 @@ export class DiscordRecorder {
       if (current?.id === account.id && hasRecordingDestination(current) &&
           (requester || current.rules.some((item) => item.channelId === rule.channelId))) return current;
     };
-    if (!await destination() || channel.members.filter((member) => !member.user.bot).size < rule.minPeople) return;
+    if (!await destination() || !meetsRecordingRule(humanMembers(channel), rule, requester)) return;
     const notice = rule.noticeChannelId && await this.client.channels.fetch(rule.noticeChannelId);
     if (!notice?.isSendable() || notice.guildId !== rule.guildId) throw new Error('A PIA precisa enviar o aviso no chat do canal antes de gravar.');
     const announcement = await notice.send({ content: usesServerProcessing(account) ? SERVER_NOTICE : NOTICE, allowedMentions: { parse: [] } });
@@ -376,7 +404,7 @@ export class DiscordRecorder {
             allowedMentions: { parse: [] } });
         } catch (error) { console.error('Discord: painel mantido no canal de aviso, código ' + (error.code || 'request')); }
       }
-      if (channel.members.filter((member) => !member.user.bot).size < rule.minPeople) {
+      if (!meetsRecordingRule(humanMembers(channel), rule, requester)) {
         connection.destroy();
         return;
       }
