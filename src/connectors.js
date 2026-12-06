@@ -13,7 +13,7 @@ const redirect = (provider) => origin + (provider === 'google' ? '/auth/google/c
 const endpoint = {
   google: ['https://accounts.google.com/o/oauth2/v2/auth', 'https://oauth2.googleapis.com/token',
     'https://openidconnect.googleapis.com/v1/userinfo',
-    'openid email profile https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly'],
+    'openid email profile https://www.googleapis.com/auth/drive'],
   microsoft: ['https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
     'https://login.microsoftonline.com/common/oauth2/v2.0/token', 'https://graph.microsoft.com/v1.0/me',
     'openid profile offline_access User.Read Mail.Read Calendars.Read Files.Read'],
