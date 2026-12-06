@@ -13,7 +13,7 @@ import { createFolder, recordingDestination, recordingFolderPath, recordingFolde
 import { needsSidecar, processRecording, processRecordingSidecar, recordings, recover, saveRecordingEdits } from './queue.js';
 import { hash, validateRules } from './state.js';
 import { authenticateDevice, complete, devices, enqueue, jobStatus, pair, poll, revoke } from './devices.js';
-import { acknowledge, configure, monitor, pendingNotices, preferences } from './secretary.js';
+import { acknowledge, configure, pendingNotices, preferences } from './secretary.js';
 import { receiveMedia } from './media.js';
 import { accessToken, botCredential, enableDiscordLink, isConnectorCallback, migrateConnectorRows, oauthFinish, oauthStart, publicConnectors, registry, removeConnector, runtime, saveConnector, splitProfile, storageCredential, testConnector } from './connectors.js';
 import { renderOAuthCallback } from './oauth_callback.js';
@@ -370,7 +370,6 @@ async function route(req, res) {
 
 const uploads = new Set();
 async function reconcile() {
-  await monitor();
   const { rows: links } = await pool.query('SELECT * FROM pia_server.discord_guild_links');
   const { rows: bots } = await pool.query('SELECT account_id, slot, token FROM pia_server.discord_bots');
   const configurations = new Map();
