@@ -33,6 +33,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - name: Identificar publicação
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: publication
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          stamp=$(TZ=America/Sao_Paulo date +'%Y%m%dT%H%M%S')
+          echo "tag=main-${stamp}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - uses: docker/metadata-action@v5
         id: metadata
         with:
@@ -40,11 +47,19 @@ jobs:
           tags: |
             type=ref,event=branch
             type=ref,event=tag
-            type=sha
+            type=sha,enable=${{ github.ref != 'refs/heads/main' }}
+            type=raw,value=${{ steps.publication.outputs.tag }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: docker/build-push-action@v6
+        id: image
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
+      - name: Aplicar retenção das imagens de main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_DIGEST: ${{ steps.image.outputs.digest }}
+        run: python3 .github/scripts/prune-main-images.py

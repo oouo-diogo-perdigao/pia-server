@@ -13,6 +13,11 @@ Serviço da PIA para gravar sessões de voz do Discord continuamente e entregar 
 A automação no GitHub executa os testes e publica imagens Linux amd64 e arm64
 em `ghcr.io/oouo-diogo-perdigao/pia-server`. Cada push em `main` atualiza a tag
 `main` de produção. Cada push em `develop` atualiza a tag `develop` de staging.
+Em produção, o workflow mantém a publicação mais recente de cada um dos cinco
+últimos dias com publicação, pelo horário de São Paulo. A limpeza se aplica às
+novas versões de `main` geradas pelo pipeline. Staging, releases com tag,
+imagens anteriores à regra e manifestos auxiliares do Docker são preservados.
+O GitHub Actions precisa de acesso administrativo ao pacote para essa limpeza.
 O Watchtower no servidor consulta o registro a cada cinco minutos e recria o
 contêiner quando a tag do ambiente aponta para uma imagem nova. Mantenha o
 `PIA_IMAGE` de cada ambiente apontando para sua tag no registry privado.
