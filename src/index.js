@@ -2,22 +2,31 @@ import { mantineCss, workspaceHtml } from './workspace_ui.js';
 import { recordingFolder } from './recording_format.js';
 import { approveDeviceLogin, beginDeviceLogin, deviceLoginDetails, pollDeviceLogin } from './device_login.js';
 import { issueMcpToken } from './mcp_tokens.js';
-import { confirmGuildLink, guildLinkRequest } from './discord_guild_links.js';
-import { discordBots, saveDiscordBot, saveDiscordGuild, testDiscordGuild } from './discord_bots.js';
+import { botRecordingDestination, confirmGuildLink, guildLinkRequest } from './discord_guild_links.js';
+import { discordBots, hasSharedLinkInReview, saveDiscordBot, saveDiscordGuild, testDiscordGuild, validateBotSlot } from './discord_bots.js';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
+import { delimiter, resolve } from 'node:path';
+import { Routes } from 'discord.js';
+import { createPodcastWorker } from './podcast_worker.js';
+import { resolvePodcastConfig } from './podcast_config.js';
+import { createServerRecordingRunner, isServerRecording, listProcessedSessions,
+  podcastSessionsForDevice } from './server_recording.js';
+import { isPollOpen } from './recording_poll.js';
 import { accountProfile, begin, cookie, finish, oauthReady, origin } from './auth.js';
 import { identify, migrate, pool, unseal } from './db.js';
 import { DiscordRecorder } from './recorder.js';
 import { createFolder, recordingDestination, recordingFolderPath, recordingFolders } from './drive.js';
-import { needsSidecar, processRecording, processRecordingSidecar, recordings, recover, saveRecordingEdits } from './queue.js';
+import { cleanupRecordingLocalFiles, findRecording, needsLocalArchive, needsSidecar, prepareRecording,
+  processRecording, processRecordingSidecar, recordingDriveTarget, recordings, recover } from './queue.js';
 import { hash, validateRules } from './state.js';
 import { authenticateDevice, complete, devices, enqueue, jobStatus, pair, poll, revoke } from './devices.js';
 import { acknowledge, configure, pendingNotices, preferences } from './secretary.js';
 import { receiveMedia } from './media.js';
-import { accessToken, botCredential, enableDiscordLink, isConnectorCallback, migrateConnectorRows, oauthFinish, oauthStart, publicConnectors, registry, removeConnector, runtime, saveConnector, splitProfile, storageCredential, testConnector } from './connectors.js';
+import { accessToken, botCredential, hasGoogleDriveAccess, isConnectorCallback, isSecondaryGoogle, migrateConnectorRows, oauthFinish, oauthStart, publicConnectors, registry, removeConnector, runtime, saveConnector, splitProfile, storageCredential, testConnector } from './connectors.js';
 import { renderOAuthCallback } from './oauth_callback.js';
 import { authorizationPage } from './auth_page.js';
+import { helpFiles } from './help_pages.js';
 import { legalFiles } from './legal.js';
 import { publicResponse, sendPublic } from './public_files.js';
 import { sunoCapabilities, sunoRoute } from './suno_auth.js';
@@ -27,9 +36,18 @@ import { sunoAdminRoute } from './suno_client.js';
 import { recoverSunoJobs, sunoJobsRoute } from './suno_jobs.js';
 import { sunoAudioRoute } from './suno_audio.js';
 import { cleanupOrphanTemp } from './cleanup_tmp.js';
+import {
+  ADMIN_VPN_ERROR,
+  accountStatusFlags,
+  authorizeAdminAccount,
+  isAdminRequestAuthorized,
+  listAdminAccounts,
+  setAccountPro,
+  setProcessingMode,
+} from './admin_routes.js';
 
 const runtimes = new Map();
-const runtimeKey = (id, slot = 'primary') => slot === 'primary' ? id : id + ':' + slot;
+const runtimeKey = (id, slot = 'primary') => id + ':' + slot;
 const recovered = new Set();
 let tick, closing = false;
 const publicFiles = new Map([
@@ -44,6 +62,7 @@ const publicFiles = new Map([
   ['/mantine.css', ['text/css; charset=utf-8', mantineCss]],
   ['/style.css', ['text/css; charset=utf-8', readFileSync(new URL('../web/style.css', import.meta.url))]],
   ...legalFiles(origin),
+  ...helpFiles(),
 ]);
 
 function json(res, status, body) {
@@ -69,18 +88,23 @@ async function body(req, limit = 65536) {
   return data;
 }
 
-async function status(account) {
-  const runtime = runtimes.get(account.id)?.runtime;
+async function status(account, req) {
+  const bots = await discordBots(account, (slot) => runtimes.get(runtimeKey(account.id, slot))?.runtime);
+  const items = recordings(account);
   return {
-    ...accountProfile(account), admin: account.admin, discordConfigured: Boolean(account.discord_token),
-    discordConnected: runtime?.client.isReady() || false, discordError: runtime?.error || '',
-    discordBots: await discordBots(account, (slot) => runtimes.get(runtimeKey(account.id, slot))?.runtime),
+    ...accountProfile(account), ...accountStatusFlags(account, req), discordConfigured: bots.length > 0,
+    discordConnected: bots.some((bot) => bot.connected), discordError: bots.find((bot) => bot.error)?.error || '',
+    discordBots: bots, sharedDiscordLinkInReview: await hasSharedLinkInReview(account.id),
     driveConnected: Boolean(account.drive_refresh), folderId: recordingFolder(account), folderName: account.recording_folder_name,
     recordingDriveAccount: account.recording_drive_account, rules: account.rules,
-    recordings: recordings(account).map(({ meta }) => ({
-      id: meta.id, channelId: meta.channelId, name: meta.name, state: meta.state,
-      startedAt: meta.startedAt, endedAt: meta.endedAt, note: meta.note, error: meta.lastError,
-    })).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 50),
+    recordings: items.map(({ meta }) => ({
+      id: meta.id, channelId: meta.channelId, guildId: meta.guildId ?? null, botSlot: meta.botSlot || 'primary',
+      folderId: meta.folderId || null, driveAccount: meta.driveAccount || null, name: meta.name, state: meta.state,
+      startedAt: meta.startedAt, endedAt: meta.endedAt ?? null, note: meta.note ?? null, error: meta.lastError ?? null,
+      processingMode: meta.processingMode || 'local', processing: meta.processing ?? null, publication: meta.publication ?? null,
+    })).sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')))
+      .filter((item, index) => index < 50 || item.publication?.status !== 'published'),
+    processedSessions: listProcessedSessions(items),
   };
 }
 
@@ -226,6 +250,10 @@ async function route(req, res) {
     if (!account) return json(res, 401, { error: 'Pareamento inválido.' });
     return json(res, 200, { ...accountProfile(account), capabilities: [...sunoCapabilities] });
   }
+  if (req.method === 'GET' && path === '/device/podcast/sessions') {
+    const response = await podcastSessionsForDevice(req.headers.authorization, authenticateDevice);
+    return json(res, response.status, response.body);
+  }
   if (req.method === 'POST' && path === '/device/media') {
     const account = await authenticateDevice(req.headers.authorization);
     if (!account) return json(res, 401, { error: 'Pareamento inválido.' });
@@ -283,8 +311,35 @@ async function route(req, res) {
   const session = cookie(req, '__Host-pia_session');
   const account = await identify(session, 'web');
   if (!account) return json(res, 401, { error: 'Entre com Google.' });
-  if (req.method === 'GET' && path === '/api/status') return json(res, 200, await status(account));
+  if ((path === '/api/admin' || path.startsWith('/api/admin/')) && !isAdminRequestAuthorized(req, account)) {
+    return json(res, 403, { error: ADMIN_VPN_ERROR });
+  }
+  if (req.method === 'GET' && path === '/api/status') {
+    const snapshot = await status(account, req);
+    if (snapshot.pro) {
+      try {
+        const { missing } = await podcastConfig(account);
+        snapshot.missingPrerequisites = missing;
+        snapshot.serverProcessingEligible = missing.length === 0;
+      } catch {
+        snapshot.serverProcessingEligible = false;
+        snapshot.missingPrerequisites = ['configuração de Podcast Automation'];
+      }
+    }
+    return json(res, 200, snapshot);
+  }
+  if (req.method === 'GET' && path === '/api/admin/accounts') return json(res, 200, await listAdminAccounts(pool));
   if (req.method === 'GET' && path === '/api/recording-folder') {
+    const slot = url.searchParams.get('slot');
+    if (slot !== null) {
+      validateBotSlot(slot);
+      const { rows: [bot] } = await pool.query(`SELECT recording_folder_id,recording_drive_account
+        FROM pia_server.discord_bots WHERE account_id=$1 AND slot=$2`, [account.id, slot]);
+      if (!bot) throw new Error('Bot Discord não encontrado.');
+      const id = bot.recording_folder_id || null;
+      const folders = id ? await recordingFolderPath(account, bot.recording_drive_account, id) : [];
+      return json(res, 200, { slot, id, path: folders });
+    }
     const id = recordingFolder(account);
     const folders = id ? await recordingFolderPath(account, account.recording_drive_account, id) : [];
     return json(res, 200, { id, path: folders });
@@ -297,14 +352,10 @@ async function route(req, res) {
   const data = await body(req);
   if (path === '/api/connectors/save') return json(res, 200, await saveConnector(account, data));
   if (path === '/api/connectors/storage-credential') return json(res, 200, await storageCredential(account, data));
-  if (path === '/api/connectors/bot-credential') return json(res, 200, await botCredential(account, data.provider));
+  if (path === '/api/connectors/bot-credential') return json(res, 200, await botCredential(account, data));
   if (path === '/api/connectors/remove') return json(res, 200, await removeConnector(account, data));
   if (path === '/api/connectors/oauth') return json(res, 200, await oauthStart(account, data.provider));
   if (path === '/api/connectors/test') return json(res, 200, await testConnector(account, data));
-  if (path === '/api/connectors/discord-link') {
-    const application = runtimes.get(account.id)?.runtime.client.application?.id;
-    return json(res, 200, await enableDiscordLink(account, application));
-  }
   if (path === '/api/secretary') return json(res, 200, await configure(account, data));
   if (path === '/api/devices/pair') return json(res, 200, await pair(account, data.name));
   if (path === '/api/devices/revoke') return json(res, 200, await revoke(account, data.id));
@@ -324,11 +375,15 @@ async function route(req, res) {
   }
   if (path === '/api/recording-folders') return json(res, 200, await recordingFolders(account, data));
   if (path === '/api/recording-folder') {
+    const slot = validateBotSlot(data.slot);
+    const { rowCount } = await pool.query('SELECT 1 FROM pia_server.discord_bots WHERE account_id=$1 AND slot=$2', [account.id, slot]);
+    if (!rowCount) throw new Error('Bot Discord não encontrado.');
     const folder = await recordingDestination(account, data);
-    await pool.query(`UPDATE pia_server.accounts SET recording_folder_id=$2,
-      recording_folder_name=$3, recording_drive_account=$4 WHERE id=$1`,
-    [account.id, folder.id, folder.name, data.identity || null]);
-    return json(res, 200, folder);
+    const saved = await pool.query(`UPDATE pia_server.discord_bots SET recording_folder_id=$3,
+      recording_folder_name=$4, recording_drive_account=$5 WHERE account_id=$1 AND slot=$2`,
+    [account.id, slot, folder.id, folder.name, data.identity || null]);
+    if (!saved.rowCount) throw new Error('Bot Discord não encontrado.');
+    return json(res, 200, { ...folder, slot, driveAccount: data.identity || null });
   }
   if (path === '/api/drive/folder') {
     if (account.folder_id) return json(res, 200, { id: account.folder_id });
@@ -342,6 +397,10 @@ async function route(req, res) {
       return json(res, 200, folder);
     } catch (error) { await client.query('ROLLBACK'); throw error; }
     finally { client.release(); }
+  }
+  if (path === '/api/recordings/processing-mode') {
+    const result = await setProcessingMode(pool, account, data);
+    return json(res, result.status, result.body);
   }
   if (path === '/api/recordings/stop') {
     const stopped = [...runtimes.values()].some(({ runtime }) => runtime.stop(data.channelId, account.id, { label: 'Painel PIA Server' }));
@@ -357,21 +416,108 @@ async function route(req, res) {
     res.setHeader('Set-Cookie', '__Host-pia_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0');
     return json(res, 200, { ok: true });
   }
-  if (path === '/api/admin/accounts' && account.admin) {
-    const email = data.email?.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || '') || email.length > 254) throw new Error('E-mail inválido.');
-    await pool.query('INSERT INTO pia_server.accounts(email) VALUES($1) ON CONFLICT(email) DO NOTHING', [email]);
-    return json(res, 200, { ok: true });
+  if (path === '/api/admin/accounts') {
+    return json(res, 200, await authorizeAdminAccount(pool, data));
+  }
+  if (path === '/api/admin/accounts/pro') {
+    const result = await setAccountPro(pool, data);
+    return json(res, result.status, result.body);
   }
   // Spike T10: tools/list de uma conta Suno conectada (só admin; sem tokens).
-  if (path === '/api/admin/suno/spike' && account.admin) return json(res, 200, await sunoAdminRoute(account, path, data));
+  if (path === '/api/admin/suno/spike') return json(res, 200, await sunoAdminRoute(account, path, data));
   return json(res, 404, { error: 'Rota não encontrada.' });
 }
 
 const uploads = new Set();
+let recordingAccounts = [];
+const podcastRoot = process.env.PIA_PODCAST_ROOT;
+const podcastPython = process.env.PIA_PODCAST_PYTHON;
+const podcastAppContext = process.env.PIA_PODCAST_APP_CONTEXT;
+function podcastContextConfigured(raw) {
+  try {
+    const { url, token, model, max_upload_bytes: maxUploadBytes } = JSON.parse(raw);
+    const endpoint = new URL(url);
+    return ['https:', 'http:'].includes(endpoint.protocol) &&
+      !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash &&
+      typeof token === 'string' && Boolean(token.trim()) &&
+      typeof model === 'string' && Boolean(model.trim()) &&
+      Number.isSafeInteger(maxUploadBytes) && maxUploadBytes > 0;
+  } catch {
+    return false;
+  }
+}
+const podcastWorkerReady = Boolean(podcastRoot && podcastPython && podcastContextConfigured(podcastAppContext));
+const podcastWorker = createPodcastWorker({
+  command: podcastPython,
+  args: ['-m', 'podcast_automation.server_worker'],
+  cwd: podcastRoot,
+  env: podcastRoot ? {
+    ...Object.fromEntries(['PATH', 'Path', 'HOME', 'USERPROFILE', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR']
+      .filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]])),
+    PYTHONPATH: [resolve(podcastRoot, 'Plugins/Apps/podcast_automation/src'), resolve(podcastRoot)].join(delimiter),
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONDONTWRITEBYTECODE: '1',
+    ...(podcastWorkerReady ? { PIA_APP_CONTEXT: podcastAppContext } : {}),
+  } : undefined,
+});
+const podcastConfig = (account) => resolvePodcastConfig(account, { workerReady: podcastWorkerReady });
+const panelRuntime = (meta, account) => {
+  const runtime = runtimes.get(runtimeKey(meta.botAccountId ?? account.id, meta.botSlot))?.runtime;
+  return runtime?.client.isReady() ? runtime : null;
+};
+function hasActiveRecording() {
+  for (const { runtime } of runtimes.values()) {
+    if ([...runtime.sessions.values()].some((session) => !session.closed)) return true;
+  }
+  return recordingAccounts.some((account) => recordings(account).some(({ meta }) => meta.state === 'recording'));
+}
+
+function connectRecordingPanels(runtime) {
+  function resolveRecording(id, guildId) {
+    const destination = runtime.destinations.get(guildId);
+    for (const account of destination && destination.id !== runtime.account.id ?
+      [destination, runtime.account] : [runtime.account]) {
+      const item = findRecording(account, id);
+      if (item?.meta.id === id && item.meta.guildId === guildId &&
+          (item.meta.botAccountId ?? account.id) === runtime.account.id &&
+          (item.meta.botSlot || 'primary') === runtime.slot) return { ...item, account };
+    }
+    return null;
+  }
+
+  runtime.panels.resolveRecording = resolveRecording;
+  runtime.panels.onPollClosed = async ({ dir, meta }) => {
+    const item = resolveRecording(meta.id, meta.guildId);
+    if (!closing && item?.dir === dir) await serverRecording.run(item.account, item);
+  };
+}
+
+const serverRecording = createServerRecordingRunner({
+  worker: podcastWorker,
+  prepareArchive: prepareRecording,
+  resolveConfig: podcastConfig,
+  panelsFor: (meta, account) => panelRuntime(meta, account)?.panels,
+  hasActiveRecording,
+  cleanupLocal: cleanupRecordingLocalFiles,
+  async announce(meta, announcement, account) {
+    const runtime = panelRuntime(meta, account);
+    if (!runtime || !Array.isArray(announcement?.parts) || !announcement.parts.length) {
+      throw new Error('Anúncio indisponível');
+    }
+    const mentions = Array.isArray(announcement.mentions)
+      ? announcement.mentions.filter((item) => typeof item === 'string' && /^\d{17,20}$/.test(item))
+      : [];
+    for (const content of announcement.parts) {
+      await runtime.client.rest.post(Routes.channelMessages(meta.noticeChannelId), {
+        body: { content, allowed_mentions: { parse: [], users: mentions } },
+      });
+    }
+  },
+});
 async function reconcile() {
   const { rows: links } = await pool.query('SELECT * FROM pia_server.discord_guild_links');
-  const { rows: bots } = await pool.query('SELECT account_id, slot, token FROM pia_server.discord_bots');
+  const { rows: bots } = await pool.query('SELECT * FROM pia_server.discord_bots');
+  const botByKey = new Map(bots.map((bot) => [runtimeKey(bot.account_id, bot.slot), bot]));
   const configurations = new Map();
   for (const bot of bots) {
     if (!configurations.has(bot.account_id)) configurations.set(bot.account_id, []);
@@ -379,20 +525,36 @@ async function reconcile() {
   }
   const activeKeys = new Set();
   const { rows } = await pool.query('SELECT * FROM pia_server.accounts');
+  recordingAccounts = rows;
+  const pendingRecovery = new Set(rows.filter((account) => !recovered.has(account.id)).map((account) => account.id));
+  for (const account of rows) {
+    if (!pendingRecovery.has(account.id)) continue;
+    recover(account);
+    recovered.add(account.id);
+  }
   const accounts = new Map(rows.map((account) => [account.id, account]));
+  const connectorStates = new Map();
+  async function googleState(account, identity) {
+    if (!isSecondaryGoogle(identity)) return;
+    if (!connectorStates.has(account.id)) connectorStates.set(account.id, await registry(account));
+    return connectorStates.get(account.id);
+  }
   const destinations = new Map();
   for (const link of links) {
     if (!accounts.has(link.account_id)) continue;
     const key = runtimeKey(link.bot_account_id, link.bot_slot);
+    if (!botByKey.has(key)) continue;
     if (!destinations.has(key)) destinations.set(key, new Map());
-    const destination = accounts.get(link.account_id);
+    const owner = accounts.get(link.account_id);
+    const bot = link.bot_account_id === link.account_id ? botByKey.get(key) : null;
+    const state = await googleState(owner, (bot || owner).recording_drive_account);
+    const destination = botRecordingDestination(owner, bot, state);
     destinations.get(key).set(link.guild_id, { ...destination, default_channel_id: link.default_channel_id,
-      rules: link.bot_slot === 'primary' ? destination.rules : link.rules ?? [] });
+      rules: link.rules ?? [] });
   }
   for (const account of rows) {
     if (closing) return;
-    if (!recovered.has(account.id)) { recover(account); recovered.add(account.id); }
-    for (const [slot, encrypted] of [['primary', account.discord_token], ...(configurations.get(account.id) ?? [])]) {
+    for (const [slot, encrypted] of configurations.get(account.id) ?? []) {
       const key = runtimeKey(account.id, slot);
       const routes = destinations.get(key) || new Map();
       const previous = runtimes.get(key);
@@ -400,34 +562,73 @@ async function reconcile() {
       if (previous?.encrypted !== encrypted) {
         previous?.runtime.close();
         runtimes.delete(key);
-        if (encrypted) runtimes.set(key, {
-          encrypted, runtime: new DiscordRecorder(account, unseal(encrypted), routes, slot),
-        });
+        if (encrypted) {
+          const runtime = new DiscordRecorder(account, unseal(encrypted), routes, slot);
+          connectRecordingPanels(runtime);
+          runtimes.set(key, { encrypted, runtime });
+        }
       } else if (previous) {
         previous.runtime.account = account;
         previous.runtime.setDestinations(routes);
       }
     }
-    const items = recordings(account).sort((a, b) => a.meta.startedAt.localeCompare(b.meta.startedAt));
-    for (const { dir, meta } of items) {
-      if (meta.state === 'recording' || !meta.editUntil) continue;
-      const runtime = runtimes.get(runtimeKey(meta.botAccountId, meta.botSlot))?.runtime;
-      if (runtime?.client.isReady()) runtime.panels.finish(meta, () => saveRecordingEdits(dir, meta));
-    }
-    if (uploads.has(account.id) || !account.drive_refresh) continue;
-    const now = Date.now();
-    const sidecar = items.find(({ meta }) => needsSidecar(meta, now));
-    const next = sidecar ? null : items.find(({ meta }) => meta.state === 'queued' && (meta.retryAt || 0) <= now);
-    if (next || sidecar) {
-      uploads.add(account.id);
-      (next ? processRecording(account, next) : processRecordingSidecar(account, sidecar)).catch(() => console.error('Falha na fila de gravação.'))
-        .finally(() => uploads.delete(account.id));
-    }
   }
+
   for (const [key, { runtime }] of runtimes) {
     if (activeKeys.has(key)) continue;
     runtime.close();
     runtimes.delete(key);
+  }
+
+  const serverToRun = [];
+  const now = Date.now();
+  const chronological = (a, b) => String(a.meta.startedAt || '').localeCompare(String(b.meta.startedAt || ''));
+  for (const account of rows) {
+    if (closing) return;
+    const items = recordings(account).sort(chronological);
+    for (const item of items) {
+      const { dir, meta } = item;
+      if (isServerRecording(account, meta)) {
+        if (!needsLocalArchive(meta, true)) {
+          if (pendingRecovery.has(account.id)) {
+            serverRecording.cleanup(account, dir).catch(() => console.error('Falha na limpeza da gravação.'));
+          }
+        } else if (isPollOpen(meta.poll, now)) {
+          const panels = panelRuntime(meta, account)?.panels;
+          if (panels && !panels.polls.has(meta.id)) {
+            panels.restorePoll(dir, { autoClose: false, refreshPanel: true })
+              .catch(() => console.error('Falha ao restaurar a enquete do podcast.'));
+          }
+        } else if (meta.processing?.status !== 'failed' && meta.publication?.status !== 'failed') {
+          serverToRun.push({ account, item });
+        }
+      } else if (meta.state !== 'recording' && meta.editUntil) {
+        panelRuntime(meta, account)?.panels.finish(meta, dir);
+      }
+    }
+    if (uploads.has(account.id)) continue;
+    const candidates = items.map(({ dir, meta }) => ({ dir, meta: recordingDriveTarget(account, meta) }));
+    const secondary = candidates.find(({ meta }) => meta.folderId && isSecondaryGoogle(meta.driveAccount) &&
+      (needsSidecar(meta, now) || meta.state === 'queued'));
+    const state = secondary && await googleState(account, secondary.meta.driveAccount);
+    const targeted = candidates.filter(({ meta }) => meta.folderId && hasGoogleDriveAccess(account, meta.driveAccount, state));
+    const sidecar = targeted.find(({ meta }) => needsSidecar(meta, now));
+    const next = sidecar ? null : targeted.find(({ meta }) =>
+      meta.state === 'queued' && (meta.retryAt || 0) <= now);
+    if (next || sidecar) {
+      uploads.add(account.id);
+      const upload = next ? processRecording(account, next, {
+        preserveLocal: needsLocalArchive(next.meta, isServerRecording(account, next.meta)),
+      }).then(() => serverRecording.cleanup(account, next.dir)) : processRecordingSidecar(account, sidecar);
+      upload.catch(() => console.error('Falha na fila de gravação.'))
+        .finally(() => uploads.delete(account.id));
+    }
+  }
+  const priority = ({ meta }) => meta.publication?.status === 'publishing' ? 0 : meta.poll ? 1 : 2;
+  const queuedAt = ({ meta }) => String(meta.poll?.closedAt || meta.poll?.endsAt || meta.startedAt || '');
+  serverToRun.sort((a, b) => priority(a.item) - priority(b.item) || queuedAt(a.item).localeCompare(queuedAt(b.item)));
+  for (const { account, item } of serverToRun) {
+    serverRecording.run(account, item).catch(() => console.error('Falha na fila de processamento do podcast.'));
   }
 }
 

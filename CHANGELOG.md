@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### 0009 — Changelog e guias de uso no site da PIA Server
+
+- Disponibiliza a página pública `/changelog` com as novidades de cada versão explicadas para quem usa a PIA.
+- Disponibiliza a central pública `/ajuda` e a seção **Guias e Ajuda** (`#help`) no painel autenticado, com instruções de uso do MCP, do PIA Bot (incluindo o comando `/bless` e `/autorecord`) e da PIA Desktop.
+- Apresenta o endereço oficial de instalação do PIA Bot no Discord (`https://pia.travelrpg.com/discord-pia-bot`) e links rápidos no cartão de login e no menu da conta.
+
+### 0006 — Conectores Discord e gravações por bot (em desenvolvimento)
+
+- Em Conectores → Discord, cada bot passa a ter um card com sua conta Google, pasta do Drive, gravações pendentes e regras por servidor. O bot principal legado entra na mesma lista com os vínculos existentes.
+- Quando dois bots disputam o slot principal na migração, ambos conservam a credencial e o destino do Drive. O card sinaliza vínculos em revisão. Quem vinculou um bot compartilhado recebe o aviso em Conectores → Discord. Para recuperar o canal, os cargos e as regras, execute `/bless` no servidor com o bot escolhido e confirme na conta PIA que já estava vinculada.
+- Os conectores Discord e Taverns permitem mostrar e ocultar o token do bot na sessão autenticada.
+- O vínculo de servidores passa a usar `/bless`. O comando `/autorecord on` aceita gatilhos por usuário ou cargo e conta somente participantes humanos. O comando `/autorecord view` mostra sala, autoria e condições de início e fim de cada regra.
+
+### 0007 — Processamento e histórico de sessões
+
+- O proxy de áudio Suno reutiliza um buffer de leitura durante o download. Os testes medem seu pico de memória e conferem os bytes recebidos de uma origem HTTPS quando o cliente lê devagar.
+- O servidor envia o ZIP bruto ao Drive do bot e o mantém disponível enquanto a sessão aguarda ou é processada. A preparação começa quando todas as gravações ativas terminam.
+- O painel do Discord mostra as etapas de áudio, transcrição e resumo. A primeira escolha válida entre três sugestões e o nome personalizado encerra a enquete e inicia a publicação. A temporada pode ser alterada até essa escolha.
+- A aba Gravações reúne o modo de processamento e o histórico das sessões publicadas, com título, campanha, destino e links para os arquivos disponíveis.
+- Se uma atualização falhar, o painel mantém a última lista carregada e oferece nova tentativa. Quando a sessão de acesso expira, o painel volta ao login.
+
+### 0003 — Plano Pro e enquete no Discord (em desenvolvimento)
+- A imagem inclui Python 3.12 e a revisão do worker usada pelo servidor. O processamento Pro exige contexto autenticado da API de IA e registra a pendência quando ele está ausente.
+- A API administrativa exige sessão de administrador e origem na VPN autorizada. A administração lista contas e permite alterar o plano Pro.
+- O painel web exibe a administração somente para sessões autorizadas pela VPN. A aba Gravações mostra o plano e permite salvar o modo de processamento.
+- Contas Pro podem escolher o processamento no servidor. O estado efetivo volta ao modo local quando o plano é desabilitado.
+- Adiciona a enquete persistida de nome da sessão no card do Discord, com prazo de uma hora, voto por opção e desempate.
+- Gravações Pro em modo servidor usam o worker de Podcast Automation. O card mostra progresso, abre a enquete após a preparação dos artefatos e só publica para o vencedor após o prazo.
+- A preparação local do pacote de gravação foi separada do envio ao Drive para poder ser reutilizada pelo processamento no servidor.
+
 ### Canal padrão Taverns.gg (0005)
 - O painel Taverns passa a exibir e salvar o destino padrão por conta no formato ID da taverna/ID do canal. Salvar ou editar o destino dispensa redigitar o token.
 - Desconectar o bot remove a credencial e mantém o destino padrão. A reconexão carrega o mesmo destino. Os destinos de campanha continuam na configuração do Podcast Automation.

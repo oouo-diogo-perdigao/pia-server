@@ -118,9 +118,32 @@ function checkUrl(raw) {
 function requestOnce({ url, loopbackOnly }, headers, signal) {
   return new Promise((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http;
-    const req = client.request(url, { method: 'GET', headers, lookup: safeLookup(loopbackOnly), signal, agent: false });
+    // Os bytes de onread só são válidos até o socket voltar a ler.
+    const receiveBuffer = Buffer.allocUnsafe(64 * 1024);
+    const onread = {
+      buffer: receiveBuffer,
+      callback(length, bytes) {
+        this.emit('data', bytes.subarray(0, length));
+        return !this.destroyed && !this.isPaused();
+      },
+    };
+    const req = client.request(url, {
+      method: 'GET', headers, lookup: safeLookup(loopbackOnly), signal, agent: false,
+      onread,
+    });
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('headers timeout'), { code: 'PIA_TIMEOUT' })), sunoAudio.headersTimeoutMs);
-    req.once('response', (res) => { clearTimeout(timer); resolve({ req, res }); });
+    req.once('response', (res) => {
+      clearTimeout(timer);
+      // O parser chama push depois de emitir response. Dê posse dos bytes à
+      // fila da resposta antes do próximo onread, caso o parser repasse uma view.
+      const push = res.push;
+      res.push = function (chunk, encoding) {
+        const body = chunk?.buffer === receiveBuffer.buffer ? Buffer.from(chunk) : chunk;
+        return push.call(this, body, encoding);
+      };
+      res.receiveBuffer = receiveBuffer;
+      resolve({ req, res });
+    });
     req.once('error', (error) => { clearTimeout(timer); reject(error); });
     req.end();
   });
@@ -236,6 +259,17 @@ export async function streamSunoTrack(account, generationId, rawN, req, res) {
   // stream.pipeline. Nada vai para disco nem é juntado em memória; a contrapressão
   // é do pipeline. Qualquer falha (limite, truncado, ociosidade, cliente que saiu)
   // destrói as três pontas, e o upstream é abortado.
+  const rawWrite = res.write;
+  res.write = function (chunk, encoding, callback) {
+    if (typeof encoding === 'function') { callback = encoding; encoding = null; }
+    return rawWrite.call(this, chunk, encoding, (error) => {
+      if (Buffer.isBuffer(chunk) && chunk.buffer !== upstreamRes.receiveBuffer?.buffer &&
+          chunk.byteOffset === 0 && chunk.byteLength === chunk.buffer.byteLength && !chunk.buffer.detached) {
+        try { chunk.buffer.transferToFixedLength(0); } catch {}
+      }
+      callback?.(error);
+    });
+  };
   const limiter = byteLimiter({ max: sunoAudio.maxBytes, declared: length, idleMs: sunoAudio.idleTimeoutMs });
   try {
     await pipeline(upstreamRes, limiter, res);
@@ -244,6 +278,7 @@ export async function streamSunoTrack(account, generationId, rawN, req, res) {
     controller.abort();
     res.destroy();
   } finally {
+    res.write = rawWrite;
     limiter.stopIdle();
     res.off('close', abort);
   }

@@ -60,6 +60,7 @@ summary { cursor: pointer; font-weight: 600; }
 .secret-field label { flex: 1; min-width: 0; }
 .secret-field button { display: grid; place-items: center; min-height: 2.5rem; margin-block: .5rem; }
 .secret-field button[aria-pressed="true"] { background: #52417b; }
+.secret-field button[aria-disabled="true"] { cursor: progress; }
 
 .brand { display: flex; align-items: center; gap: .55rem; }
 aside { display: flex; flex-direction: column; align-items: center; padding: .65rem .4rem; gap: 1rem; }
@@ -73,6 +74,32 @@ nav .rail-icon { padding: 0; }
 .account-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .connector-icons { display: flex; gap: .35rem; }
 .connector-panel h3 { margin-bottom: .5rem; }
+.discord-bot {
+  min-inline-size: 0;
+  margin: 1rem 0;
+  padding: .8rem 1rem;
+  background: #191928;
+  border: 1px solid #373250;
+  border-radius: .65rem;
+}
+.discord-bot legend { padding: 0 .35rem; font-weight: 600; }
+.discord-bot-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+  overflow-wrap: anywhere;
+}
+.discord-bot h4, .discord-bot h5 { margin: .85rem 0 .4rem; font-size: 1rem; }
+.discord-bot p { margin: .4rem 0; }
+.discord-bot ul { padding-inline-start: 1.35rem; }
+.discord-bot li + li { margin-top: .65rem; }
+.discord-guild summary span { margin-inline-start: .55rem; }
+.discord-bot a { display: inline-block; margin: .3rem 0; }
+#discord-bots-status:empty, .secret-feedback:empty, .discord-bot .field-error:empty { margin: 0; }
+textarea[aria-invalid="true"] { border-color: #ff7a93; }
+@media (max-width: 760px) {
+  .discord-bot-columns { grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+}
 @media (max-width: 620px) {
   aside { flex-direction: row; justify-content: space-between; flex-wrap: wrap; }
   nav, .rail-bottom { display: flex; align-items: center; flex-wrap: wrap; }
@@ -96,7 +123,49 @@ nav .rail-icon { padding: 0; }
 
 #drive-picker { width: min(34rem, calc(100vw - 2rem)); max-height: 85dvh; overflow: auto; padding: 1.25rem; color: inherit; background: #1c192b; border: 1px solid #514366; border-radius: .85rem; box-sizing: border-box; }
 #drive-picker::backdrop { background: #090811b3; }
+#discord-confirm { max-width: calc(100% - 2rem); padding: 1.25rem; color: inherit; background: #1c192b; border: 1px solid #514366; border-radius: .85rem; }
+#discord-confirm::backdrop { background: #090811b3; }
 .drive-path, .drive-picker-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
 .drive-folders { padding: 0; list-style: none; min-height: 3rem; max-height: 30vh; overflow: auto; }
 .drive-folders button { width: 100%; text-align: left; overflow-wrap: anywhere; }
 .drive-folders button::before { content: '📁 '; }
+
+.plan-badge { display: inline-block; padding: .2rem .6rem; border-radius: .45rem; font-size: .875rem; }
+.plan-badge--standard { background: #262538; color: #d5d0e6; border: 1px solid #4a4566; }
+.plan-badge--pro { background: #3b2a6e; color: #efe7ff; border: 1px solid #7c5cff; }
+#processing-mode-group { min-width: 0; border: 1px solid #373250; border-radius: .6rem; padding: .75rem 1rem; margin: .75rem 0; }
+#processing-mode-group legend { padding: 0 .35rem; font-weight: 600; color: #ddd0ff; }
+.processing-option { display: flex; align-items: flex-start; gap: .65rem; padding: .45rem .5rem; border-radius: .45rem; cursor: pointer; }
+.processing-option:hover { background: #232136; }
+.processing-option input[type=radio] { width: auto; margin-top: .25rem; flex: none; accent-color: #9b7aff; }
+.processing-option span { display: grid; min-width: 0; gap: .15rem; }
+.processing-option small { color: #b8b3cb; }
+.processing-actions { margin-top: .5rem; }
+#recordings-startup { margin: 1.5rem auto; width: min(32rem, calc(100% - 2rem)); }
+.processed-sessions-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.processed-sessions-header h2 { margin: 0; }
+#processed-sessions-status:empty { margin: 0; }
+#refresh[aria-disabled="true"], #recordings-startup-retry[aria-disabled="true"] { opacity: .55; cursor: default; }
+.processed-sessions-list { display: grid; gap: .65rem; margin: .75rem 0 0; padding: 0; list-style: none; }
+.processed-sessions-list:empty { margin: 0; }
+.processed-session { display: grid; gap: .4rem; padding: .75rem .9rem; background: #141421; border: 1px solid #373250; border-radius: .6rem; overflow-wrap: anywhere; }
+.processed-session h3, .processed-session-destination { margin: 0; }
+.processed-session h3 { font-size: 1.1rem; }
+.processed-session-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .65rem; font-size: .9rem; color: #b8b3cb; }
+.processed-session-campaign { padding: .1rem .45rem; border-radius: .35rem; background: #262538; border: 1px solid #45405f; color: #dfd8f5; }
+.processed-session-links { display: flex; flex-wrap: wrap; gap: .25rem .85rem; margin: 0; padding: 0; list-style: none; color: #b8b3cb; font-size: .9rem; }
+.processed-session-links a::after { content: ' ↗'; }
+.status-warning { margin: .65rem 0; padding: .6rem .85rem; border-radius: .5rem; background: #2c2130; border: 1px solid #8a5a75; color: #ffd9e2; }
+.field-error { margin: .25rem 0 .5rem; color: #ff9eae; font-size: .9rem; }
+input[aria-invalid="true"] { border-color: #ff7a93; }
+.admin-accounts-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-top: 1.25rem; }
+.admin-accounts-header h3 { margin: 0; font-size: 1.1rem; }
+.admin-accounts-list { list-style: none; padding: 0; margin: .65rem 0 0; display: grid; gap: .6rem; }
+.admin-account-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem .9rem; background: #141421; border: 1px solid #373250; border-radius: .6rem; }
+.admin-account-info { display: grid; gap: .25rem; min-width: 0; }
+.admin-account-email { font-weight: 600; overflow-wrap: anywhere; }
+.admin-account-meta { display: flex; flex-wrap: wrap; gap: .4rem; font-size: .85rem; color: #b8b3cb; }
+.account-badge { padding: .1rem .45rem; border-radius: .35rem; background: #262538; border: 1px solid #45405f; color: #dfd8f5; }
+.account-badge--admin { background: #352957; border-color: #6b54b8; }
+.account-badge--pro { background: #293c34; border-color: #4a8d6f; color: #d5ffeb; }
+.switch-pro[aria-checked="true"] { background: #463280; border-color: #9b7aff; }
