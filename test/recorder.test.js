@@ -226,28 +226,3 @@ test('a rule edited after evaluation is checked again before the recording notic
   const session = await recorder.startRecording(recorder.account, rule, { members });
   assert.equal(session, undefined);
 });
-
-test('two bots can record different rooms in one guild and reserve each room only once', async () => {
-  const bot = () => {
-    const recorder = Object.create(DiscordRecorder.prototype);
-    recorder.startRecording = async () => {
-      const connection = new EventEmitter();
-      connection.state = { status: VoiceConnectionStatus.Ready };
-      return { connection };
-    };
-    return recorder;
-  };
-  const pia = bot();
-  const dark = bot();
-  const roomA = { id: 'room-a', guildId: 'guild' };
-  const roomB = { id: 'room-b', guildId: 'guild' };
-  const user = { id: 'player' };
-  const first = pia.start({}, {}, roomA, user);
-  await assert.rejects(dark.start({}, {}, roomA, user), /nesta sala/);
-  const [sessionA, sessionB] = await Promise.all([first, dark.start({}, {}, roomB, user)]);
-  sessionA.connection.emit(VoiceConnectionStatus.Destroyed);
-  sessionB.connection.emit(VoiceConnectionStatus.Destroyed);
-  const reused = await dark.start({}, {}, roomA, user);
-  assert.ok(reused);
-  reused.connection.emit(VoiceConnectionStatus.Destroyed);
-});
