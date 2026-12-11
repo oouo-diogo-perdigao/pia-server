@@ -1,0 +1,20 @@
+name: Promoção para main
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+permissions: {}
+jobs:
+  promotion-source:
+    name: Origem da promoção
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verificar origem da pull request
+        env:
+          SOURCE_BRANCH: ${{ github.event.pull_request.head.ref }}
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [[ "$SOURCE_BRANCH" != develop || "$SOURCE_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+            echo "::error::Abra a pull request para main a partir de develop deste repositório."
+            exit 1
+          fi
