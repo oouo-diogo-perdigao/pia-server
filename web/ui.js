@@ -1274,12 +1274,6 @@ async function initUi() {
     startup.hidden = false;
     status.textContent = 'Carregando sessões processadas…';
   }
-  api('secretary').then((settings) => {
-    element('gmail-watch').checked = settings.mail;
-    element('calendar-watch').checked = settings.calendar;
-    element('calendar-lead').value = settings.lead_minutes;
-    element('secretary-error').textContent = settings.last_error || '';
-  }).catch(() => {});
   let request;
   try {
     request = await refreshStatus();
@@ -1314,12 +1308,6 @@ element('recordings-startup-retry').onclick = async () => {
   try { await initUi(); }
   finally { retry.removeAttribute('aria-disabled'); }
 };
-on('secretary-save', async () => {
-  await api('secretary', { mail: element('gmail-watch').checked,
-    calendar: element('calendar-watch').checked, lead_minutes: Number(element('calendar-lead').value) });
-  element('secretary-error').textContent = '';
-  say('Secretária salva.');
-});
 let connectorState;
 const input = (id) => element(id).value;
 

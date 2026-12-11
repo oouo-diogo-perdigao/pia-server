@@ -14,7 +14,7 @@ const redirect = (provider) => origin + (provider === 'google' ? '/auth/google/c
 const endpoint = {
   google: ['https://accounts.google.com/o/oauth2/v2/auth', 'https://oauth2.googleapis.com/token',
     'https://openidconnect.googleapis.com/v1/userinfo',
-    'openid email profile https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly'],
+    'openid email profile https://www.googleapis.com/auth/drive'],
   microsoft: ['https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
     'https://login.microsoftonline.com/common/oauth2/v2.0/token', 'https://graph.microsoft.com/v1.0/me',
     'openid profile offline_access User.Read Mail.Read Calendars.Read Files.Read'],
@@ -205,6 +205,37 @@ async function discordPublicationRuntime(account, selection) {
     JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
     WHERE l.bot_account_id=$1 AND l.account_id=$1 AND l.default_channel_id IS NOT NULL
       AND b.token IS NOT NULL
+    ORDER BY bot_name,l.guild_name,l.guild_id`, [account.id]);
+  return { settings: {}, config: { destinations: rows.map((row) => ({
+    channel: row.bot_slot + ':' + row.guild_id, guild: row.guild_id,
+    guild_name: (row.guild_name || row.guild_id) + ' · ' + row.bot_name, name: row.default_channel_id,
+  })) } };
+}
+
+const parseDiscordDestination = (value) => typeof value === 'string' &&
+  /^(primary|dark|[0-9a-f-]{36}):(\d{17,20})$/.exec(value);
+
+async function discordPublicationRuntime(account, selection) {
+  if (selection) {
+    const [, slot, guildId] = selection;
+    const { rows: [destination] } = await pool.query(`SELECT l.default_channel_id,
+        CASE WHEN l.bot_slot='primary' THEN a.discord_token ELSE b.token END AS token
+      FROM pia_server.discord_guild_links l
+      JOIN pia_server.accounts a ON a.id=l.bot_account_id
+      LEFT JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
+      WHERE l.bot_account_id=$1 AND l.account_id=$1 AND l.bot_slot=$2 AND l.guild_id=$3`, [account.id, slot, guildId]);
+    if (!destination?.token || !destination.default_channel_id) throw new Error('O destino Discord perdeu o vínculo ou o canal padrão.');
+    return { config: { destination: slot + ':' + guildId }, settings: {
+      DISCORD_BOT_TOKEN: unseal(destination.token), DISCORD_CHANNEL_ID: destination.default_channel_id,
+    } };
+  }
+  const { rows } = await pool.query(`SELECT l.bot_slot,l.guild_id,l.guild_name,l.default_channel_id,
+      CASE WHEN l.bot_slot='primary' THEN COALESCE(a.discord_bot_name,'PIA') ELSE b.name END AS bot_name
+    FROM pia_server.discord_guild_links l
+    JOIN pia_server.accounts a ON a.id=l.bot_account_id
+    LEFT JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot
+    WHERE l.bot_account_id=$1 AND l.account_id=$1 AND l.default_channel_id IS NOT NULL
+      AND CASE WHEN l.bot_slot='primary' THEN a.discord_token IS NOT NULL ELSE b.token IS NOT NULL END
     ORDER BY bot_name,l.guild_name,l.guild_id`, [account.id]);
   return { settings: {}, config: { destinations: rows.map((row) => ({
     channel: row.bot_slot + ':' + row.guild_id, guild: row.guild_id,

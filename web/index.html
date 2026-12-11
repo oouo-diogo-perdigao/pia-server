@@ -29,7 +29,6 @@
   <aside>
     <nav aria-label="Navegação">
       {{rail:recordings}}
-      <a href="#secretary" class="rail-icon" title="Secretária" aria-label="Secretária"><img src="/secretary.svg" width="28" height="28" alt=""></a>
       {{rail:devices}}
       {{rail:mcp}}
       {{rail:help}}
@@ -121,14 +120,6 @@
     <p>Entre com Google na PIA desktop para conectar um computador a esta conta.</p>
     <button id="prepare-device-drive">Preparar pasta para arquivos dos computadores</button>
     <ul id="devices"></ul>
-  </section>
-  <section data-page="secretary">
-    <h2>Secretária</h2>
-    <label><input type="checkbox" id="gmail-watch"> Avisar sobre novos e-mails da caixa de entrada</label>
-    <label><input type="checkbox" id="calendar-watch"> Avisar sobre compromissos novos, alterados e próximos</label>
-    <label>Antecedência em minutos <input type="number" id="calendar-lead" min="1" max="1440"></label>
-    <button id="secretary-save">Salvar Secretária</button>
-    <p id="secretary-error"></p>
   </section>
   <section id="admin" data-page="admin" hidden>
     <div id="admin-denied" hidden>
