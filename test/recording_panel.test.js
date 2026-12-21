@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { editableRecording, recordingPanel, trainingNotice } from '../src/recording_panel.js';
+import { editableRecording, privacyUrl, recordingPanel } from '../src/recording_panel.js';
 
 import { silenceAction } from '../src/recorder.js';
 import { hasRecordingRole } from '../src/discord_guild_links.js';
@@ -38,39 +38,57 @@ test('closing panel expires at the exact deadline while keeping the duration and
   assert.equal(expired.embeds[0].fields.find(field => field.name === 'Duração total').value, '01:00:00');
   assert.equal(expired.embeds[0].fields.find(field => field.name === 'Encerrada por').value, 'Autorecord');
   assert.deepEqual(expired.components, []);
-  assert.equal(recordingPanel(done, null, end - 1).components[0].components[0].label, 'Manter temporada');
+  assert.equal(recordingPanel(done, null, end - 1).components[0].components[0].label, 'Nova temporada');
 });
 
-test('live panel announces the recording, keeps non-users out of training and links the privacy policy (RF10, CA26, parecer 4.14)', () => {
-  const field = (result) => result.embeds[0].fields.find(({ name }) => name === 'Privacidade');
+test('panel title carries the recording id on the right, even without a session name', () => {
+  const live = recordingPanel({ ...meta, state: 'recording' }, null, Date.now());
+  assert.equal(live.embeds[0].title, 'Gravação em andamento · `' + meta.id + '`');
+  assert.equal(recordingPanel({ ...meta, state: 'queued', editUntil, durationMs: 1000 }, null, Date.parse(editUntil)).embeds[0].title,
+    'Gravação encerrada · `' + meta.id + '`');
+  assert.equal(recordingPanel({ ...meta, id: undefined, state: 'recording' }, null, Date.now()).embeds[0].title, 'Gravação em andamento');
+});
+
+test('panel has no id, privacy or reason fields; the privacy policy link is the footer only', () => {
+  const names = (result) => result.embeds[0].fields.map(({ name }) => name);
   const live = recordingPanel({ ...meta, state: 'recording' }, null, Date.now(), 'https://pia.travelrpg.com/qualquer');
-  assert.equal(live.embeds[0].title, 'Gravação em andamento');
-  const notice = field(live).value;
-  // Redação 4.14 do parecer jurídico (Caminho A): terceiros fora do treinamento; contato por e-mail.
-  assert.match(notice, /Este canal está sendo gravado pela PIA\. O áudio de cada participante vai para o Google Drive de quem configurou a gravação\. As vozes gravadas não são usadas para treinar modelos\. Se não quiser ser gravado, avise quem configurou a gravação ou saia do canal\. Dúvidas e pedidos: contato@travelrpg\.com\./);
-  assert.doesNotMatch(notice, /pode ser usada para treinar modelos/);
-  // Adendo 3 (O9 do QA): sem a frase ambígua sobre as vozes de terceiros.
-  assert.doesNotMatch(notice, /vozes de quem não usa a PIA não são usadas/i);
-  assert.doesNotMatch(notice, /\{\{/, 'token de dados expandido no embed');
-  assert.match(notice, /^Este canal está sendo gravado pela PIA\. /, 'aviso aprovado no parecer final: sem selo de rascunho');
-  assert.doesNotMatch(notice, /\[|EM REVISÃO JURÍDICA/);
-  assert.match(notice, /\nPolítica de Privacidade: https:\/\/pia\.travelrpg\.com\/privacidade$/);
-  assert.doesNotMatch(notice, /MP3/);
-  assert.ok(notice.length <= 1024, 'limite de campo do embed');
-  assert.match(field(recordingPanel({ ...meta, state: 'recording' }, null, Date.now(), 'https://outro.example')).value,
-    /https:\/\/outro\.example\/privacidade$/);
-  assert.match(trainingNotice(), /\/privacidade$/);
-  assert.equal(field(recordingPanel({ ...meta, state: 'queued', editUntil, durationMs: 1000 }, null, Date.parse(editUntil))).value,
-    trainingNotice(), 'painel encerrado preserva o aviso');
+  assert.deepEqual(names(live).filter((name) => /ID|Privacidade/.test(name)), []);
+  assert.equal(live.embeds[0].footer.text, 'https://pia.travelrpg.com/privacidade');
+  assert.equal(privacyUrl('https://outro.example/algum/caminho'), 'https://outro.example/privacidade');
+  const done = recordingPanel({ ...meta, state: 'queued', editUntil, durationMs: 1000, note: 'Motivo interno' }, null, Date.parse(editUntil));
+  assert.equal(done.embeds[0].footer.text, 'https://pia.travelrpg.com/privacidade');
+  assert.doesNotMatch(JSON.stringify(done), /Motivo interno|Privacidade|Política de Privacidade/);
+  assert.equal(done.embeds[0].fields.find(({ name }) => name === 'Motivo'), undefined);
+});
+
+test('panel lays out the stopper beside the starter and the total duration beside the start', () => {
+  const done = recordingPanel({ ...meta, state: 'queued', editUntil, durationMs: 3600000, stoppedBy: { user: meta.requester } },
+    null, Date.parse(editUntil));
+  const fields = done.embeds[0].fields;
+  assert.deepEqual(fields.slice(0, 5).map(({ name, inline }) => [name, inline]), [
+    ['Canal', true], ['Iniciada por', true], ['Encerrada por', true], ['Início', true], ['Duração total', true],
+  ]);
+  const live = recordingPanel({ ...meta, state: 'recording' }, null, Date.now());
+  assert.deepEqual(live.embeds[0].fields.slice(0, 3).map(({ name }) => name), ['Canal', 'Iniciada por', 'Início']);
+});
+
+test('season button and state describe the action, not the state', () => {
+  const base = { ...meta, state: 'uploaded', processing: { status: 'waiting' } };
+  const before = recordingPanel(base);
+  assert.equal(before.components[0].components[0].label, 'Nova temporada');
+  assert.equal(before.embeds[0].fields.find(({ name }) => name === 'Temporada').value, 'Em andamento');
+  const after = recordingPanel({ ...base, seasonEnd: true });
+  assert.equal(after.components[0].components[0].label, 'Manter temporada');
+  assert.equal(after.embeds[0].fields.find(({ name }) => name === 'Temporada').value, 'Encerrada após esta gravação');
 });
 
 test('waiting and transcription show session context and progress only when reported', () => {
   const base = { ...meta, state: 'uploaded', durationMs: 3600000, seasonEnd: true,
     stoppedBy: { user: meta.requester }, note: 'Fim', notes: [{ text: 'Nota registrada', offsetMs: 2000 }] };
   const waiting = recordingPanel({ ...base, processing: { status: 'waiting', waitingReason: 'active_recording' } });
-  assert.equal(waiting.embeds[0].title, 'Aguardando processamento');
+  assert.equal(waiting.embeds[0].title, 'Aguardando processamento · `' + meta.id + '`');
   assert.match(waiting.embeds[0].description, /outras gravações ativas/);
-  assert.equal(waiting.components[0].components[0].label, 'Temporada encerrada');
+  assert.equal(waiting.components[0].components[0].label, 'Manter temporada');
 
   const panel = recordingPanel({ ...base, processing: {
     status: 'processing', stage: 'Transcrever', phase: 'transcribe',
@@ -79,8 +97,8 @@ test('waiting and transcription show session context and progress only when repo
   } });
   const fields = Object.fromEntries(panel.embeds[0].fields.map(({ name, value }) => [name, value]));
   assert.equal(fields['Duração total'], '01:00:00');
-  assert.equal(fields['Temporada'], 'Temporada encerrada');
-  assert.equal(fields['Motivo'], 'Fim');
+  assert.equal(fields['Temporada'], 'Encerrada após esta gravação');
+  assert.equal(fields['Motivo'], undefined, 'o motivo continua salvo, mas não aparece no painel');
   assert.match(fields['Notas · 1'], /Nota registrada/);
   const progress = fields['Progresso do processamento'];
   assert.match(progress, /✅ Concluída · \*\*Junção dos áudios/);
