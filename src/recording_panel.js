@@ -1,7 +1,6 @@
 import { randomInt as cryptoRandomInt } from 'node:crypto';
 import { guildAccount, hasRecordingRole } from './discord_guild_links.js';
 import { origin } from './auth.js';
-import { textoJuridico } from './legal.js';
 import { read } from './state.js';
 import {
   MAX_OPTION_LENGTH,
@@ -37,12 +36,14 @@ export function editableRecording(meta, now = Date.now()) {
   return meta.state !== 'recording' && Date.parse(meta.editUntil) > now;
 }
 
-// RF10/CA26: aviso de uso da gravação para treinamento, com link para a Política (texto em juridico.js).
-export function trainingNotice(publicOrigin = origin) {
-  return textoJuridico('AVISO_GRAVACAO_DISCORD') + '\nPolítica de Privacidade: ' + new URL(publicOrigin).origin + '/privacidade';
+// Rodapé do embed: apenas o link da Política de Privacidade.
+export function privacyUrl(publicOrigin = origin) {
+  return new URL(publicOrigin).origin + '/privacidade';
 }
 
-const seasonLabel = (meta) => meta.seasonEnd === true ? 'Temporada encerrada' : 'Manter temporada';
+// Rótulo do botão descreve a ação: depois de marcar, o próximo clique mantém a temporada.
+const seasonButtonLabel = (meta) => meta.seasonEnd === true ? 'Manter temporada' : 'Nova temporada';
+const seasonStateLabel = (meta) => meta.seasonEnd === true ? 'Encerrada após esta gravação' : 'Em andamento';
 
 function canEditSeason(meta, now) {
   if (meta.publication || meta.processing?.status === 'skipped') return false;
@@ -56,7 +57,8 @@ function button(custom_id, label, style, disabled = false) {
 }
 
 const row = (components) => ({ type: ComponentType.ActionRow, components });
-const seasonButton = (meta) => button('pia-rec:season:' + meta.id, seasonLabel(meta), ButtonStyle.Secondary);
+const seasonButton = (meta) => button('pia-rec:season:' + meta.id, seasonButtonLabel(meta), ButtonStyle.Secondary);
+const titleWithId = (title, id) => id ? title + ' · `' + id + '`' : title;
 
 export function formatPollButtonLabel(index, label) {
   const prefix = index + '. ';
@@ -152,12 +154,14 @@ export function canParticipateInPoll(interaction, meta) {
 export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = origin) {
   const active = meta.state === 'recording';
   const canToggleSeason = canEditSeason(meta, now);
+  // Layout em grade de 3 colunas: Canal | Iniciada por | Encerrada por; Início | Duração total.
   const fields = [
-    { name: 'ID da gravação', value: meta.id ? '`' + meta.id + '`' : 'Não informado' },
     { name: 'Canal', value: meta.channelId ? '<#' + meta.channelId + '>' : 'Não informado', inline: true },
-    { name: 'Início', value: Number.isFinite(Date.parse(meta.startedAt)) ? timestamp(meta.startedAt) : 'Não informado', inline: true },
     { name: 'Iniciada por', value: meta.requester ? '<@' + meta.requester + '>' : 'Autorecord', inline: true },
   ];
+  if (!active) fields.push({ name: 'Encerrada por', value: meta.stoppedBy ? actor(meta.stoppedBy) : 'Não informado', inline: true });
+  fields.push({ name: 'Início', value: Number.isFinite(Date.parse(meta.startedAt)) ? timestamp(meta.startedAt) : 'Não informado', inline: true });
+  if (!active) fields.push({ name: 'Duração total', value: Number.isFinite(meta.durationMs) ? duration(meta.durationMs) : 'Não informado', inline: true });
   const members = Object.entries(meta.members || {});
   const visible = members.sort(([, a], [, b]) => Number(Boolean(a.leftAt)) - Number(Boolean(b.leftAt))).slice(0, 12);
   const participants = visible.map(([id, member]) => '<@' + id + '>' +
@@ -172,14 +176,7 @@ export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = orig
     .filter(([, value]) => Number.isFinite(value) && value >= 0)
     .map(([type, value]) => type + ': ' + Math.round(value) + ' ms');
   if (active || latency.length) fields.push({ name: 'Latência', value: latency.join(' · ') || 'Aguardando medição.' });
-  fields.push({ name: 'Privacidade', value: trainingNotice(publicOrigin) });
-  if (!active) {
-    fields.push({ name: 'Encerrada por', value: meta.stoppedBy ? actor(meta.stoppedBy) : 'Não informado', inline: true },
-      { name: 'Duração total', value: Number.isFinite(meta.durationMs) ? duration(meta.durationMs) : 'Não informado', inline: true });
-    if (meta.note) fields.push({ name: 'Motivo', value: meta.note.slice(0, 1024) });
-  }
-
-  fields.push({ name: 'Temporada', value: seasonLabel(meta) });
+  fields.push({ name: 'Temporada', value: seasonStateLabel(meta) });
   if (canToggleSeason) fields.push({ name: 'Alterar temporada', value: 'Clique para alterar o estado da temporada.' });
   const notes = meta.notes || [];
   fields.push({ name: notes.length ? 'Notas · ' + notes.length : 'Notas',
@@ -254,7 +251,8 @@ export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = orig
     if (editableRecording(meta, now)) fields.push({ name: 'Editar até', value: timestamp(meta.editUntil) });
   }
 
-  return { embeds: [{ title, color, ...(description ? { description } : {}), fields }],
+  return { embeds: [{ title: titleWithId(title, meta.id), color, ...(description ? { description } : {}), fields,
+    footer: { text: privacyUrl(publicOrigin) } }],
     components, allowed_mentions: { parse: [] } };
 }
 
@@ -544,7 +542,9 @@ export class RecordingPanels {
       if (live) Object.assign(live.meta, { seasonEnd: updated.seasonEnd, metadataEdited: true });
       if (entry) entry.meta = updated;
       void this.update(updated, live?.connection.ping);
-      await reply(seasonLabel(updated) + '.');
+      await reply(updated.seasonEnd === true
+        ? 'Nova temporada marcada: esta gravação encerra a temporada atual.'
+        : 'Temporada mantida: a gravação continua na temporada atual.');
     } catch {
       if (!interaction.replied) await reply('Não foi possível atualizar a temporada. Tente novamente.').catch(() => {});
     }
