@@ -19,3 +19,17 @@ test('Audacity project imports each named FLAC from pia_data at the common origi
   assert.match(project, /name="Outro &amp; voz" offset="0"/);
   assert.equal(recordingTracks({ tracks: [a] })[0].filename, '1-' + a + '.flac');
 });
+
+test('track names stay unique when a username already matches the duplicate suffix', () => {
+  const a = '100000000000000001', b = '100000000000000002', c = '100000000000000003';
+  const tracks = recordingTracks({
+    tracks: [a, b, c],
+    usernames: { [a]: 'Ana-' + c, [b]: 'Ana', [c]: 'Ana' },
+  });
+  assert.equal(new Set(tracks.map(({ filename }) => filename.toLowerCase())).size, 3);
+  assert.deepEqual(tracks.map(({ id }) => id), [a, b, c]);
+  assert.deepEqual(tracks.map(({ username }) => username), ['Ana-' + c, 'Ana', 'Ana']);
+  assert.deepEqual(recordingTracks({
+    tracks: [a, b, c], usernames: { [a]: 'Ana-' + c, [b]: 'Ana', [c]: 'Ana' },
+  }), tracks, 'rebuilding the archive keeps the same names');
+});
