@@ -20,7 +20,12 @@ export function recordingTracks(meta) {
     const username = meta.usernames?.[id];
     const label = username || id;
     let filename = username ? filenamePart(username, id) : (index + 1) + '-' + id;
-    if (taken.has(filename.toLowerCase())) filename += '-' + id;
+    const base = filename;
+    let suffix = 1;
+    while (taken.has(filename.toLowerCase())) {
+      filename = base + '-' + id + (suffix === 1 ? '' : '-' + suffix);
+      suffix += 1;
+    }
     taken.add(filename.toLowerCase());
     return { id, username: label, filename: filename + '.flac' };
   });
