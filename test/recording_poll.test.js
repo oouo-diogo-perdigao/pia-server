@@ -306,12 +306,12 @@ test('Discord renders two rows, disambiguates long titles and freezes season whe
   const suggestions = [1, 2, 3].map((i) => '😀'.repeat(47) + ' ' + i);
   const opened = await openRecordingPoll(dir, { suggestions });
   const panel = recordingPanel(opened.meta);
-  assert.equal(panel.embeds[0].title, 'Escolha o nome da sessão');
+  assert.equal(panel.embeds[0].title, 'Escolha o nome da sessão · `' + RECORDING_ID + '`');
   assert.match(panel.embeds[0].description, /inicia imediatamente a publicação/);
   assert.deepEqual(panel.allowed_mentions, { parse: [] });
   assert.equal(panel.components.length, 2);
   assert.deepEqual(panel.components[1].components.map(({ label }) => label),
-    ['4. Nome personalizado', 'Temporada encerrada']);
+    ['4. Nome personalizado', 'Manter temporada']);
   const buttons = panel.components[0].components;
   assert.equal(new Set(buttons.map(({ label }) => label)).size, 3);
   for (const [index, button] of buttons.entries()) {
@@ -323,15 +323,15 @@ test('Discord renders two rows, disambiguates long titles and freezes season whe
   assert.ok(formatPollButtonLabel(12, 'x'.repeat(100)).length <= 80);
   const closed = await voteRecordingPoll(dir, { optionId: opened.poll.options[0].id, userId: USER_C });
   const publishing = recordingPanel(closed.meta);
-  assert.equal(publishing.embeds[0].title, 'Publicando sessão…');
+  assert.equal(publishing.embeds[0].title, 'Publicando sessão… · `' + RECORDING_ID + '`');
   assert.equal(publishing.components.length, 0);
-  assert.equal(publishing.embeds[0].fields.find(({ name }) => name === 'Temporada').value, 'Temporada encerrada');
+  assert.equal(publishing.embeds[0].fields.find(({ name }) => name === 'Temporada').value, 'Encerrada após esta gravação');
 
   const failed = recordingPanel({ ...closed.meta, publication: { status: 'failed' } });
   assert.match(failed.embeds[0].fields.find(({ name }) => name === 'Publicação').value, /O nome escolhido foi preservado/);
   const published = recordingPanel({ ...closed.meta, publication: { status: 'published', announced: false,
     links: { MP3: 'https://example.com/episode.mp3', Inválido: 'javascript:alert(1)' } } });
-  assert.equal(published.embeds[0].title, 'Sessão publicada');
+  assert.equal(published.embeds[0].title, 'Sessão publicada · `' + RECORDING_ID + '`');
   assert.match(published.embeds[0].fields.find(({ name }) => name === 'Anúncio').value, /não foi possível enviar o anúncio/);
   assert.match(published.embeds[0].fields.find(({ name }) => name === 'Links').value, /episode[.]mp3/);
   assert.doesNotMatch(JSON.stringify(published), /javascript:/);
@@ -412,7 +412,8 @@ test('toggles the season on a restored panel and reports a write failure without
   const valid = createInteraction({ customId });
   await panels.handle(runtime, valid.interaction);
   assert.equal(read(recordingMetaPath(dir), null).seasonEnd, true);
-  assert.equal(client.patches[0].body.components[0].components[0].label, 'Temporada encerrada');
+  assert.equal(client.patches[0].body.components[0].components[0].label, 'Manter temporada');
+  assert.equal(valid.replies[0].content, 'Nova temporada marcada: esta gravação encerra a temporada atual.');
 
   mkdirSync(recordingMetaPath(dir) + '.tmp');
   const failed = createInteraction({ customId });

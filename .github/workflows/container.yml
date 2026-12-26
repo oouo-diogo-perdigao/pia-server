@@ -4,14 +4,63 @@ on:
     branches: [main, develop]
     tags: ['v*']
   pull_request:
+    branches: [main, develop]
 concurrency:
-  group: pia-container-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'prod' || 'dev' }}
+  group: pia-container-${{ github.event_name == 'pull_request' && github.ref || (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'prod' || 'dev' }}
   cancel-in-progress: false
 permissions:
   contents: read
   packages: write
 jobs:
+  changes:
+    name: Arquivos alterados
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      container: ${{ steps.scope.outputs.container }}
+    steps:
+      - uses: actions/github-script@v8
+        id: scope
+        with:
+          script: |
+            core.setOutput('container', true);
+
+            const pr = context.payload.pull_request;
+            if (pr?.base.ref === 'main' || (!pr && context.ref !== 'refs/heads/develop')) return;
+
+            let files;
+            try {
+              if (pr) {
+                const params = {...context.repo, pull_number: pr.number};
+                const {data: current} = await github.rest.pulls.get(params);
+                if (current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha ||
+                    current.changed_files >= 3000) return;
+                files = await github.paginate(github.rest.pulls.listFiles, {...params, per_page: 100});
+                if (files.length !== current.changed_files) return;
+              } else {
+                if (context.payload.forced || /^0+$/.test(context.payload.before ?? '')) return;
+                const {data: comparison} = await github.rest.repos.compareCommitsWithBasehead({
+                  ...context.repo, basehead: `${context.payload.before}...${context.sha}`,
+                  per_page: 1,
+                });
+                if (!comparison.files || comparison.files.length >= 300) return;
+                files = comparison.files;
+              }
+            } catch (error) {
+              core.warning(`Executando a CI completa: a lista de arquivos não pôde ser verificada (HTTP ${error.status ?? 'indefinido'}).`);
+              return;
+            }
+
+            const paths = files.flatMap(file => [file.filename, file.previous_filename].filter(Boolean));
+            const documentation = path => /(^|\/)AGENTS\.md$/i.test(path)
+              || /^(?:docs\/.*|[^\/]+)\.(?:md|rst)$/i.test(path);
+            core.setOutput('container', paths.some(path => !documentation(path)));
+
   container:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.container != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
