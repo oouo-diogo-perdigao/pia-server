@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A perda de conexão com o PostgreSQL, como em um reinício do banco, não derruba mais o servidor. Ele reconecta na consulta seguinte.
+
 ### 0009 — Changelog e guias de uso no site da PIA Server
 
 - Disponibiliza a página pública `/changelog` com as novidades de cada versão explicadas para quem usa a PIA.
