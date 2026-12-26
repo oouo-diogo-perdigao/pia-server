@@ -3,6 +3,10 @@ import pg from 'pg';
 import { hash } from './state.js';
 
 export const pool = new pg.Pool({ max: 8, connectionTimeoutMillis: 5000 });
+// Sem estes ouvintes, uma conexão perdida derruba o processo. O pool descarta a conexão e abre outra na próxima consulta.
+const lost = (error) => console.error(`Conexão com o banco perdida (${error.code || error.name}). Nova tentativa na próxima consulta.`);
+pool.on('error', lost); // Conexão parada no pool.
+pool.on('connect', (client) => client.on('error', () => {})); // Conexão em uso: a consulta seguinte já recebe o erro.
 const key = Buffer.from(process.env.PIA_ENCRYPTION_KEY || '', 'hex');
 
 export function seal(value) {
