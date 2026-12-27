@@ -577,6 +577,79 @@ el('move-form').onsubmit=e=>{
     season:s,episode,audio:moving.links.MP3});
 };
 
+const peopleModal=el('people-dialog');
+let peopleRevision, savingPeople=false;
+function personLine({name='',handles=[],discordId=''}={}) {
+  const row=node('div','','player-line person-line');
+  for (const [label,value,limit] of [['Nome',name,120],['Usuários do Discord',handles.join(', '),2400],['ID do Discord',discordId,20]]) {
+    const input=node('input');
+    input.maxLength=limit;
+    input.placeholder=label;
+    input.setAttribute('aria-label',label);
+    input.value=value;
+    if (label==='Nome') {
+      input.required=true;
+      input.setAttribute('list','catalog-people-names');
+    } else input.spellcheck=false;
+    if (label==='ID do Discord') input.inputMode='numeric';
+    row.append(input);
+  }
+  const remove=node('button','Remover');
+  remove.type='button';
+  remove.onclick=()=>row.remove();
+  row.append(remove);
+  el('people-list').append(row);
+}
+async function peopleRequest(options) {
+  const response=await fetch('/api/podcast/people',options);
+  const data=await response.json();
+  if (!response.ok) throw new Error(data.error||'Não foi possível acessar os jogadores.');
+  return data;
+}
+el('people').onclick=async()=>{
+  el('people-list').replaceChildren();
+  el('people-error').textContent='';
+  el('people-missing').hidden=true;
+  el('people-save').disabled=el('people-add').disabled=true;
+  peopleModal.showModal();
+  try {
+    const {people,revision}=await peopleRequest({cache:'no-store'});
+    peopleRevision=revision;
+    el('people-list').replaceChildren();
+    for (const person of people) personLine(person);
+    const active=campaignList.filter(c=>!c.closed);
+    const names=distinct(active.flatMap(c=>[c.narrator,...Object.keys(c.players)]));
+    el('people-names').replaceChildren(...names.map(name=>new Option(name,name)));
+    const known=new Set(people.filter(p=>p.handles.length).map(p=>p.name));
+    const missing=names.filter(name=>!known.has(name));
+    el('people-missing').textContent='Sem usuário do Discord em campanhas ativas: '+missing.join(', ')+'.';
+    el('people-missing').hidden=!missing.length;
+    el('people-save').disabled=el('people-add').disabled=false;
+  } catch (error) { el('people-error').textContent=error.message; }
+};
+el('people-add').onclick=()=>personLine();
+el('people-close').onclick=()=>peopleModal.close();
+peopleModal.oncancel=e=>{ if (savingPeople) e.preventDefault(); };
+el('people-form').onsubmit=async e=>{
+  e.preventDefault();
+  if (savingPeople) return;
+  savingPeople=true;
+  el('people-error').textContent='';
+  el('people-save').disabled=el('people-close').disabled=true;
+  const people=[...el('people-list').children].map(row=>({name:row.children[0].value,
+    handles:row.children[1].value.split(',').map(v=>v.trim()).filter(Boolean),discordId:row.children[2].value}));
+  try {
+    await peopleRequest({method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({people,revision:peopleRevision})});
+    peopleModal.close();
+    notice('Jogadores salvos. Valem a partir do próximo processamento.');
+  } catch (error) { el('people-error').textContent=error.message; }
+  finally {
+    savingPeople=false;
+    el('people-save').disabled=el('people-close').disabled=false;
+  }
+};
+
 const sessionModal=el('session');
 const typedName=el('session-typed');
 const submitSession=el('session-submit');

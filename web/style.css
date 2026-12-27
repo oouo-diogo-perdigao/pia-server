@@ -259,11 +259,13 @@ input[aria-invalid="true"] { border-color: #ff7a93; }
 .campaign-modal fieldset { min-width:0; border:1px solid #50476e; border-radius:.65rem; }
 .campaign-flags,.campaign-actions,.campaign-flags label { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; }
 .player-line { display:grid; align-items:center; grid-template-columns:1fr 1fr auto; gap:.5rem; }
+.people-modal { width:min(52rem,92vw); }
+.person-line { grid-template-columns:1fr 1.4fr 1.2fr auto; margin-bottom:.5rem; }
 .campaign-actions { justify-content:flex-end; position:sticky; bottom:-1.4rem; background:#191928; padding:.7rem 0; }
 .campaign-actions button[type=submit] { background:#674ab0; }
 #catalog-notice { color:#98e7c8; }
 #catalog-table .move-episode { display:block; margin:.35rem 0 0; background:transparent; color:#c7b5ff; border:0; padding:0; text-decoration:underline; }
-@media(max-width:540px) { .campaign-fields,.player-line { grid-template-columns:1fr; } .player-line { margin-bottom:.7rem; } }
+@media(max-width:540px) { .campaign-fields,.player-line,.person-line { grid-template-columns:1fr; } .player-line { margin-bottom:.7rem; } }
 
 #catalog-table .session-actions { min-width:10rem; }
 #catalog-table .session-actions button { display:block; text-align:left; padding:.26rem .42rem; margin:.18rem 0; background:#302947; border:1px solid #51466b; text-decoration:none; color:#e4dcff; }

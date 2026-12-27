@@ -16,7 +16,8 @@ import { readFileSync } from 'node:fs';
 import { delimiter, resolve } from 'node:path';
 import { Routes } from 'discord.js';
 import { createPodcastWorker } from './podcast_worker.js';
-import { resolvePodcastConfig } from './podcast_config.js';
+import { profilePodcastConfig, resolvePodcastConfig } from './podcast_config.js';
+import { listPeople, savePeople } from './podcast_people.js';
 import { createServerRecordingRunner, isServerRecording, listProcessedSessions,
   podcastSessionsForDevice } from './server_recording.js';
 import { isPollOpen } from './recording_poll.js';
@@ -367,6 +368,8 @@ async function route(req, res) {
     const folders = id ? await recordingFolderPath(account, account.recording_drive_account, id) : [];
     return json(res, 200, { id, path: folders });
   }
+  if (req.method === 'GET' && path === '/api/podcast/people')
+    return json(res, 200, await listPeople(pool, account.id, () => profilePodcastConfig(account)));
   if (req.method === 'GET' && path === '/api/devices') return json(res, 200, await devices(account));
   if (req.method === 'GET' && path === '/api/secretary') return json(res, 200, await preferences(account));
   if (req.method === 'GET' && path === '/api/connectors') return json(res, 200, await publicConnectors(account));
@@ -378,6 +381,7 @@ async function route(req, res) {
     if (saved.pending) void runCampaignSync();
     return json(res,200,saved);
   }
+  if (path === '/api/podcast/people') return json(res, 200, await savePeople(pool, account.id, data));
   if (path === '/api/sessions/parts') {
     return json(res,200,await partsRequest(pool,account,data,()=>saveRows(pool,account.id,'recording',recordingRows(account,recordings(account)))));
   }

@@ -1,3 +1,4 @@
+import { migratePeople } from './podcast_people.js';
 import { migrateCampaigns, campaignData, importCampaigns, listCampaigns } from './campaigns.js';
 import { attachVideos } from './session_youtube.js';
 import { hash } from './state.js';
@@ -30,6 +31,7 @@ export async function migrateCatalog(db) {
       ADD COLUMN IF NOT EXISTS youtube_failed boolean NOT NULL DEFAULT false;
   `);
   await migrateCampaigns(db);
+  await migratePeople(db);
 }
 
 function stage(account, m) {
