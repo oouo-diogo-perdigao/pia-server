@@ -217,6 +217,24 @@
         <button type="submit" id="catalog-session-submit" disabled>Confirmar</button></div>
       </form>
     </dialog>
+    <dialog id="catalog-voices" class="campaign-modal voices-modal" aria-labelledby="catalog-voices-heading">
+      <form id="catalog-voices-form">
+        <h3 id="catalog-voices-heading">Separar falas</h3>
+        <strong id="catalog-voices-name"></strong>
+        <p id="catalog-voices-info" role="status"></p>
+        <progress id="catalog-voices-progress" max="100" aria-label="Progresso da etapa" hidden></progress>
+        <div id="catalog-voices-list"></div>
+        <div id="catalog-voices-draft" hidden>
+          <h4>Resumo rápido</h4><p id="catalog-voices-quick"></p>
+          <h4>Resumo completo</h4><p id="catalog-voices-full"></p>
+          <h4>Transcrição</h4><pre id="catalog-voices-text" tabindex="0" aria-label="Transcrição"></pre>
+        </div>
+        <p id="catalog-voices-error" role="alert"></p>
+        <div class="campaign-actions"><button type="button" id="catalog-voices-close">Fechar</button>
+          <button type="button" id="catalog-voices-back" hidden>Corrigir vozes</button>
+          <button type="submit" id="catalog-voices-submit" hidden></button></div>
+      </form>
+    </dialog>
     <dialog id="catalog-join-dialog" aria-labelledby="catalog-join-heading">
       <h3 id="catalog-join-heading">Unir gravações</h3>
       <p>Confira a ordem. O novo ZIP será salvo no Drive, sem alterar os originais ou iniciar a publicação.</p>

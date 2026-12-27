@@ -3,6 +3,7 @@ import { migrateSettings } from './podcast_settings.js';
 import { migrateCampaigns, campaignData, importCampaigns, listCampaigns } from './campaigns.js';
 import { attachVideos } from './session_youtube.js';
 import { hash } from './state.js';
+import { decorate, legacyRows, migrateLegacy } from './legacy_sessions.js';
 import { eligible } from './audio_parts.js';
 import { canStart, canRemove } from './session_actions.js';
 import { manageable } from './recording_zip.js';
@@ -34,6 +35,7 @@ export async function migrateCatalog(db) {
   await migrateCampaigns(db);
   await migratePeople(db);
   await migrateSettings(db);
+  await migrateLegacy(db);
 }
 
 function stage(account, m) {
@@ -178,8 +180,10 @@ export async function catalog(db,id) {
   const {rows:[source]} = await db.query('SELECT synced_at,failed,youtube_failed,youtube,rss_pending,rss_failed FROM pia_server.session_sources WHERE account_id=$1',[id]);
   const {youtube={},...metadata} = source || {};
   const videos = Object.entries(youtube).map(([id,title])=>({id,title}));
+  const keys = new Map();
   for (const row of rows) {
     if (row.source==='storage') {
+      keys.set(hash(row.source_key),row.source_key);
       delete row.details.mediaVersion;
       row.details.storageRef=hash(row.source_key);
       row.details.canRemove=true;
@@ -187,5 +191,6 @@ export async function catalog(db,id) {
   }
   const sessions=attachVideos(combine(rows),videos);
   const campaigns=await campaignData(db,id,sessions);
+  decorate(sessions,await legacyRows(db,id),keys);
   return {sessions,campaigns,source:source && metadata};
 }

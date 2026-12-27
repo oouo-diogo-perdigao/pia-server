@@ -1,6 +1,6 @@
 const el = id => document.getElementById('catalog-' + id);
 const normalize = s => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
-const active = ['Gravando','Na fila','Processando','Escolher mesa','Preparada','Em votação','Publicando'];
+const active = ['Separando falas','Gerando arquivos','Publicando arquivos','Gravando','Na fila','Processando','Escolher mesa','Preparada','Em votação','Publicando'];
 const files = ['MP3','YouTube','SRT','VTT','Resumo','Transcrição','ZIP no Drive'];
 const pageSize = 20;
 const chosen=new Set();
@@ -18,7 +18,8 @@ function sessionName(row) {
     (all,a,b) => Number(a)===Number(s) && Number(b)===Number(e) ? '' : all);
   return code+' - '+title;
 }
-const isFile = row => Boolean(row.recordingId || row.status === 'Material avulso' || active.includes(row.status));
+// Uma sessão antiga em separação continua sendo um episódio do acervo.
+const isFile = row => Boolean(row.recordingId || row.status === 'Material avulso' || (active.includes(row.status) && !row.voices));
 const unfinished = row => isFile(row) && !['Publicada','ZIP excluído','ZIP na lixeira','Sem áudio'].includes(row.status);
 const distinct = values => [...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR',{numeric:true}));
 
@@ -115,6 +116,8 @@ function rowNode(row) {
   }
   if (row.recordingId) add('Ver etapas',()=>showSteps(row),'catalog-log-button');
   if (row.canStart && row.status!=='Falha') add('Processar no servidor',()=>sessionAction(row,false),'start-session');
+  if (row.voices) add(row.voices.state==='available'?'Separar falas':row.voices.state==='published'?'Corrigir vozes':row.status,
+    ()=>openVoices(row),'catalog-log-button');
   if (row.campaignKey && row.links?.MP3) {
     for (const [caption,label,field] of [['✎','Editar título','episode-title'],['S✎','Editar temporada','new-season'],['E✎','Editar episódio','new-episode']]) {
       const b=add(label,()=>{openMove(row,true);el(field).focus?.();},'mini-action');
@@ -134,7 +137,7 @@ function rowNode(row) {
   const state = node('td');
   const badge = node('span',row.status,'catalog-state');
   if (active.includes(row.status)) badge.className += ' live';
-  if (row.status === 'Falha') badge.className += ' error';
+  if (row.status === 'Falha' || row.voices?.state === 'failed') badge.className += ' error';
   state.append(badge);
   if (row.failures?.length) {
     const latest=row.failures.at(-1);
@@ -953,6 +956,132 @@ el('session-form').onsubmit=async event=>{
     el('session-close').disabled=false;
   }
 };
+
+const voicesModal=el('voices'), voicesList=el('voices-list'), voicesSubmit=el('voices-submit'), voicesBack=el('voices-back');
+let voicesTurn=0, voicesTimer, voicesSending=false;
+el('voices-close').onclick=()=>voicesModal.close();
+voicesModal.onclose=()=>{
+  voicesTurn++;
+  clearTimeout(voicesTimer);
+  voicesList.replaceChildren();
+};
+voicesModal.oncancel=e=>{if(voicesSending)e.preventDefault();};
+
+async function voicesRequest(options,id) {
+  const result=await fetch('/api/podcast/voices'+(id?'?id='+encodeURIComponent(id):''),options);
+  const data=await result.json().catch(()=>({}));
+  if (!result.ok) throw new Error(data.error||'Não foi possível acessar a sessão.');
+  return data;
+}
+
+const spoken=seconds=>seconds<60?Math.round(seconds)+' s':Math.floor(seconds/3600)?elapsed(seconds):Math.round(seconds/60)+' min';
+const other='\u0000outra';
+function voiceLine(speaker,index,data) {
+  const box=node('fieldset','','voice-line');
+  box.append(node('legend','Voz '+(index+1)+' · '+spoken(speaker.seconds)+' de fala'));
+  for (const clip of speaker.clips) {
+    const line=node('div','','voice-clip');
+    if (clip.audio) {
+      const audio=node('audio');
+      audio.controls=true;
+      audio.preload='none';
+      audio.src='data:audio/mpeg;base64,'+clip.audio;
+      audio.setAttribute('aria-label','Trecho da voz '+(index+1)+' em '+elapsed(clip.start));
+      line.append(audio);
+    }
+    line.append(node('small',elapsed(clip.start)+' · '+clip.text));
+    box.append(line);
+  }
+  const select=node('select'), input=node('input');
+  const label=name=>name===data.narrator?name+' · Narrador':data.characters[name]?name+' · '+data.characters[name]:name;
+  const saved=data.names?data.names[index]:speaker.suggested;
+  const names=saved && !data.people.includes(saved)?[...data.people,saved]:data.people;
+  select.replaceChildren(new Option('Quem é?',''),...names.map(name=>new Option(label(name),name)),
+    new Option('Outra pessoa…',other),new Option('Ignorar (ruído, música)','-'));
+  select.value=data.names && saved===null?'-':saved||'';
+  select.required=true;
+  select.setAttribute('aria-label','Quem é a voz '+(index+1));
+  input.maxLength=120;
+  input.placeholder='Nome';
+  input.setAttribute('aria-label','Nome da voz '+(index+1));
+  const show=()=>{input.hidden=select.value!==other;input.required=!input.hidden;};
+  select.onchange=show;
+  show();
+  box.append(select,input);
+  if (!data.names && speaker.suggested) box.append(node('small','Sugestão pela voz · '+Math.round(speaker.score*100)+'% de semelhança'));
+  box.choice=()=>select.value==='-'?null:select.value===other?input.value.trim():select.value;
+  return box;
+}
+
+function drawVoices(row,data,correcting=false) {
+  const {state}=data, choosing=state==='review'||correcting, waiting=['separating','composing','releasing'].includes(state);
+  el('voices-info').textContent=choosing?'Ouça os trechos e confirme quem é cada voz. Se a mesma pessoa aparecer em mais de uma voz, repita o nome. Ao continuar, o Gemini escreve o resumo e pode gerar custos.':{
+    available:'A PIA vai transcrever o áudio publicado e separar as falas por voz. Isso roda em segundo plano, um trecho por vez, e os episódios novos passam na frente. Depois você confere quem é cada voz.',
+    separating:'Você pode fechar esta janela. O catálogo mostra quando as vozes estiverem prontas para conferir.',
+    composing:'Gerando legendas, transcrição e resumo. Você pode fechar esta janela.',
+    ready:'Confira o resultado. Publicar envia TXT, SRT, VTT e resumo para junto do MP3 e atualiza o RSS e a página de transcrições. O MP3 não muda.',
+    releasing:'Enviando os arquivos.',published:'Arquivos publicados.',failed:'O trabalho já feito foi guardado.'}[state];
+  el('voices-error').textContent=state==='failed'?data.error||'':'';
+  const bar=el('voices-progress');
+  bar.hidden=!waiting;
+  if (waiting) {
+    bar.value=data.percent||0;
+    el('voices-info').textContent+=' '+(data.step?data.step+' · '+Math.round(data.percent||0)+'%':'Na fila.');
+  }
+  voicesList.replaceChildren(...(choosing?data.speakers.map((s,i)=>voiceLine(s,i,data)):[]));
+  const draft=state==='ready'&&!correcting;
+  el('voices-draft').hidden=!draft;
+  if (draft) for (const key of ['quick','full','text']) el('voices-'+key).textContent=data.draft[key];
+  const [caption,action]=choosing?['Gerar arquivos','names']:{available:['Separar falas','start'],ready:['Publicar arquivos','release'],
+    failed:['Tentar novamente','retry']}[state]||[];
+  voicesSubmit.hidden=!caption;
+  voicesSubmit.disabled=false;
+  voicesSubmit.textContent=caption||'';
+  voicesBack.hidden=choosing||!['ready','published'].includes(state);
+  voicesBack.onclick=()=>drawVoices(row,data,true);
+  el('voices-form').onsubmit=async event=>{
+    event.preventDefault();
+    if (voicesSending||!action) return;
+    const turn=voicesTurn;
+    voicesSending=true;
+    voicesSubmit.disabled=true;
+    el('voices-error').textContent='';
+    try {
+      await voicesRequest({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id:row.storageRef,
+        ...(action==='names'&&{names:[...voicesList.children].map(line=>line.choice())}),
+        ...(action==='release'&&{draft:data.draft.draft})})});
+      version=undefined;
+      void load();
+      if (turn===voicesTurn) await pollVoices(row,turn);
+    } catch (error) {
+      if (turn===voicesTurn) { el('voices-error').textContent=error.message; voicesSubmit.disabled=false; }
+    } finally { voicesSending=false; }
+  };
+}
+
+async function pollVoices(row,turn) {
+  clearTimeout(voicesTimer);
+  try {
+    const data=await voicesRequest({cache:'no-store'},row.storageRef);
+    if (turn!==voicesTurn) return;
+    drawVoices(row,data);
+    if (!['separating','composing','releasing'].includes(data.state)) return;
+  } catch (error) {
+    if (turn!==voicesTurn) return;
+    el('voices-error').textContent=error.message;
+  }
+  voicesTimer=setTimeout(()=>pollVoices(row,turn),5000);
+}
+
+function openVoices(row) {
+  const turn=++voicesTurn;
+  el('voices-name').textContent=sessionName(row);
+  el('voices-info').textContent='Consultando…';
+  el('voices-error').textContent='';
+  for (const id of ['progress','draft','submit','back']) el('voices-'+id).hidden=true;
+  voicesModal.showModal();
+  return pollVoices(row,turn);
+}
 
 async function showSteps(row) {
   const names=['Obter ZIP','Extrair e identificar','Mixar áudio','Editar e compilar','Transcrever',
