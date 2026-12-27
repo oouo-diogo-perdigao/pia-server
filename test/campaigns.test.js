@@ -44,6 +44,7 @@ test('creates a campaign once, asks for its feed, and stores its cover',async()=
   const db=new PGlite();
   await db.exec(`CREATE SCHEMA pia_server; CREATE TABLE pia_server.accounts(id bigint PRIMARY KEY); INSERT INTO pia_server.accounts VALUES(1);
     CREATE TABLE pia_server.session_sources(account_id bigint PRIMARY KEY,endpoint text,bucket text,public_url text);
+    CREATE TABLE pia_server.session_catalog(account_id bigint,source text,details jsonb);
     INSERT INTO pia_server.session_sources VALUES(1,'e','b','p')`);
   await migrateCampaigns({query:sql=>db.exec(sql)});
   const pool={connect:async()=>({query:(...a)=>db.query(...a),release(){}})};

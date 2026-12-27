@@ -8,7 +8,9 @@ from xml.dom import minidom
 
 ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 FEED = re.compile(r"campaigns/[^/]+/rss\.xml")
-CODE = re.compile(r"^S\d+E\d+\s*[-–—:]\s*", re.I)
+# Published names are "2026-01-02 - S01E02 - Title" or "Campaign - S01E02 - Title".
+CODE = re.compile(r"^(?:.{1,250}? - )??S\d+E\d+\s*[-–—:]\s*", re.I)
+DATE = re.compile(r"^\d{4}-\d\d-\d\d - ")
 
 
 def children(node, name):
@@ -78,6 +80,10 @@ def by_audio(ch, audio):
     return hits[0] if hits else None
 
 
+def plain_title(xml):
+    return CODE.sub("", text(minidom.parseString(xml).documentElement, "title"))
+
+
 def snapshot(item):
     if not text(item, "guid"):
         raise ValueError("guid")
@@ -88,8 +94,19 @@ def snapshot(item):
     return copy.toxml()
 
 
+def adopt(ch, item):
+    """A moved episode shows the author and the cover of the campaign it is in now."""
+    author, cover = text(ch, "itunes:author"), field(ch, "itunes:image")
+    if author:
+        put(item, "itunes:author", author)
+    image = field(item, "itunes:image")
+    if cover and image and re.search(r"/cover[.](?:jpg|png)$", image.getAttribute("href"), re.I):
+        image.setAttribute("href", cover.getAttribute("href"))
+
+
 def prepare_destination(ch, move):
     audio, season, episode = move["audio"], move["season"], move["episode"]
+    crossed = any(origin != move["target"] for origin in move.get("origins", []))
     xml = move["item"]
     if "<!DOCTYPE" in xml.upper():
         raise ValueError("xml")
@@ -109,14 +126,27 @@ def prepare_destination(ch, move):
     if not current:
         current = ch.ownerDocument.importNode(saved, True)
         ch.appendChild(current)
+    elif crossed:
+        # The files stay in the first folder, so a rebuild never refreshes this copy. The saved one is current.
+        fresh = ch.ownerDocument.importNode(saved, True)
+        ch.replaceChild(fresh, current)
+        current = fresh
+    elif text(saved, "pubDate"):
+        # A rebuild dates the episode by the file, and new tags change the file. The published date stays.
+        put(current, "pubDate", text(saved, "pubDate"))
+    if crossed:
+        adopt(ch, current)
+    if move.get("bytes"):
+        field(current, "enclosure").setAttribute("length", str(move["bytes"]))
     put(current, "itunes:season", str(season))
     put(current, "itunes:episode", str(episode))
-    code = f"S{season:02d}E{episode:02d} - "
-    previous = text(current, "title")
-    for tag in ("title", "itunes:title", "itunes:subtitle"):
-        old = text(current, tag)
-        if tag in ("title", "itunes:title") or CODE.match(old) or old == previous:
-            put(current, tag, code + (move.get("title") or CODE.sub("", old)))
+    title = f"S{season:02d}E{episode:02d} - " + (move.get("title") or CODE.sub("", text(current, "title")))
+    subtitle = text(current, "itunes:subtitle")
+    date = DATE.match(subtitle)
+    if CODE.match(subtitle) or subtitle == text(current, "title"):
+        put(current, "itunes:subtitle", (date[0] if date else "") + title)
+    for tag in ("title", "itunes:title"):
+        put(current, tag, title)
 
 
 class Bucket:
@@ -189,6 +219,9 @@ def execute(bucket, job):
     if job["action"] in ("preview", "remove"):
         from session_removal import plan
         return plan(bucket, job, bucket.public_url)
+    if job["action"] in ("files", "tags"):
+        import episode_files
+        return (episode_files.correct if job["action"] == "files" else episode_files.retag)(bucket, job)
     if job["action"] == "import":
         return {k: metadata(bucket.read(k)) for k in job["keys"]}
     if job["action"] == "check":
