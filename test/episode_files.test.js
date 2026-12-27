@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
 import {migrateCampaigns} from '../src/campaigns.js';
+import {createPages} from '../src/feed_rebuild.js';
 import {correctFiles,retagEpisodes} from '../src/episode_files.js';
 
 const A='campaigns/A/rss.xml', B='campaigns/B/rss.xml';
@@ -59,5 +60,17 @@ test('retags after the files, keeps a change made meanwhile and waits after a fa
   assert.equal(moved.retag,false);
   assert.equal(Number(moved.bytes),7);
   assert.equal((await db.query('SELECT rss_pending FROM pia_server.session_sources')).rows[0].rss_pending,true);
+  await db.close();
+});
+
+test('a page asked after a removal is made even in a closed campaign',async()=>{
+  const db=await database();
+  await db.query("UPDATE pia_server.campaigns SET closed=true,page=CASE WHEN rss_key=$1 THEN '' END",[A]);
+  let keys;
+  const pages=createPages({resolveConfig:async()=>({value:{config:{publication:{brand:'x'}}}}),
+    run:async job=>{ keys=job.items.map(i=>i.table.rss_key); return {pages:{[A]:'v2'}}; }});
+  await pages({id:1},db,1,storage,[]);
+  assert.deepEqual(keys,[A]);
+  assert.equal((await db.query('SELECT page FROM pia_server.campaigns WHERE rss_key=$1',[A])).rows[0].page,'v2');
   await db.close();
 });
