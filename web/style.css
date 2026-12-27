@@ -262,6 +262,11 @@ input[aria-invalid="true"] { border-color: #ff7a93; }
 .cover-line { display:flex; flex-wrap:wrap; gap:.8rem; align-items:center; }
 #catalog-cover-preview { border-radius:.5rem; }
 .people-modal { width:min(52rem,92vw); }
+.settings-modal { width:min(46rem,92vw); }
+.campaign-modal .settings-fields { display:grid; gap:1rem; border:0; padding:0; margin:0; }
+.settings-modal details { border:1px solid #50476e; border-radius:.65rem; padding:.7rem; }
+.settings-modal summary { cursor:pointer; }
+.campaign-modal .settings-check { display:flex; align-items:center; gap:.6rem; margin:.5rem 0; }
 .person-line { grid-template-columns:1fr 1.4fr 1.2fr auto; margin-bottom:.5rem; }
 .campaign-actions { justify-content:flex-end; position:sticky; bottom:-1.4rem; background:#191928; padding:.7rem 0; }
 .campaign-actions button[type=submit] { background:#674ab0; }

@@ -5,6 +5,8 @@
 - A perda de conexão com o PostgreSQL, como em um reinício do banco, não derruba mais o servidor. Ele reconecta na consulta seguinte.
 - Em Gravações, Jogadores e nicks liga cada jogador aos usuários e ao ID do Discord, sem depender da PIA do computador.
 - Em Gravações, Enviar ZIP do Craig transforma um arquivo do computador em uma sessão pronta para processar.
+- Em Gravações, Configurações define formatos publicados, duração mínima, dados do feed, tratamento de áudio e armazenamento, e reconstrói os feeds. Contas novas não precisam mais da PIA do computador para processar.
+- O servidor anuncia os episódios também nos canais escolhidos da Tav.gg. Uma nova tentativa envia só o que faltou.
 - Gerenciar campanhas permite criar uma campanha e trocar a capa.
 
 ### 0009 — Changelog e guias de uso no site da PIA Server

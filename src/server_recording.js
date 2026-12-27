@@ -21,6 +21,7 @@ export function hasDriveUploadTarget(account, meta) {
     account?.drive_refresh));
 }
 
+export const hasPendingAnnouncement = meta => Boolean(meta.pendingAnnouncement?.parts?.length || meta.pendingAnnouncement?.taverns?.length);
 const stringOrNull = (value) => typeof value === 'string' && value.trim() ? value : null;
 const dateOrNull = (value) => Number.isFinite(Date.parse(stringOrNull(value))) ? value : null;
 
@@ -182,6 +183,10 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
   let preparing = Promise.resolve();
   let publishing = Promise.resolve();
 
+  const announcementFailure = (services = ['Discord']) => describe(
+    failure(services.includes('Discord') ? 'announcement' : 'tavernsAnnouncement'),
+    'Anúncio · ' + services.join(' e '), new Date(now()).toISOString());
+
   async function cleanup(account, dir) {
     if (!cleanupLocal) return;
     const fresh = read(recordingMetaPath(dir), null);
@@ -340,15 +345,15 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
     };
     // Persist confirmation before announcing so an interrupted send isn't duplicated on restart.
     await update({ publication, pendingAnnouncement: result.announcement });
-    let announced = false;
+    let announced = false, services;
     try {
       await announce(meta, result.announcement, account, pendingAnnouncement=>patchRecording(dir,{pendingAnnouncement}));
       announced = true;
-    } catch { /* Publication succeeded. Only the announcement failed. */ }
+    } catch (error) { services = error.services; /* Publication succeeded. Only the announcement failed. */ }
     await update({ publication: { ...publication, announced },
       ...(announced && {pendingAnnouncement:null}),
       ...(!announced && { failures:[...(meta.failures||[]).slice(-9),
-        describe(failure('announcement'),'Anúncio no Discord',new Date(now()).toISOString())] }) });
+        announcementFailure(services)] }) });
     await cleanup(account, dir);
   }
 
@@ -371,13 +376,13 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
 
   async function retryAnnouncement(account,{dir,meta}) {
     if (meta.publication?.status!=='published' || meta.publication.announced!==false ||
-        !meta.pendingAnnouncement?.parts?.length) throw new Error('Não há anúncio pendente.');
+        !hasPendingAnnouncement(meta)) throw new Error('Não há anúncio pendente.');
     try {
       await announce(meta,meta.pendingAnnouncement,account,pendingAnnouncement=>patchRecording(dir,{pendingAnnouncement}));
       patchRecording(dir,{publication:{...meta.publication,announced:true},pendingAnnouncement:null});
-    } catch {
-      patchRecording(dir,{failures:[...(meta.failures||[]).slice(-9),describe(failure('announcement'),'Anúncio no Discord',new Date(now()).toISOString())]});
-      throw new Error('Discord não confirmou o anúncio. Confira canal e permissões.');
+    } catch (error) {
+      patchRecording(dir,{failures:[...(meta.failures||[]).slice(-9),announcementFailure(error.services)]});
+      throw new Error((error.services || ['Discord']).join(' e ')+' não confirmou o anúncio. Confira canal e permissões.');
     }
   }
   return { run, retryAnnouncement, cleanup, running:dir=>jobs.has(dir) };

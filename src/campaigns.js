@@ -248,14 +248,16 @@ export async function changeCampaign(pool,account,resolveConfig,request,readCata
   });
 }
 
+// Reaplica nos feeds as edições de campanha e os episódios movidos.
+export async function applyCampaigns(db,id,storage) {
+  const edits=(await listCampaigns(db,id)).filter(c=>c.edited);
+  const {rows:moves}=await db.query('SELECT audio,target,season,episode,origins,item,title FROM pia_server.episode_moves WHERE account_id=$1 ORDER BY updated_at',[id]);
+  if (edits.length || moves.length) await rss(storage,{action:'apply',edits,moves});
+  await db.query('UPDATE pia_server.session_sources SET rss_pending=false,rss_failed=false,rss_checked=now() WHERE account_id=$1',[id]);
+}
+
 export async function syncCampaigns(pool,account,resolveConfig) {
-  return locked(pool,account,resolveConfig,async(db,source,storage)=>{
-    const id=account.id;
-    const edits=(await listCampaigns(db,id)).filter(c=>c.edited);
-    const {rows:moves}=await db.query('SELECT audio,target,season,episode,origins,item,title FROM pia_server.episode_moves WHERE account_id=$1 ORDER BY updated_at',[id]);
-    if (edits.length || moves.length) await rss(storage,{action:'apply',edits,moves});
-    await db.query('UPDATE pia_server.session_sources SET rss_pending=false,rss_failed=false,rss_checked=now() WHERE account_id=$1',[id]);
-  });
+  return locked(pool,account,resolveConfig,(db,source,storage)=>applyCampaigns(db,account.id,storage));
 }
 
 export async function reconcileCampaigns(pool,resolveConfig) {
