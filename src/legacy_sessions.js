@@ -26,9 +26,9 @@ export async function migrateLegacy(db) {
   await dropClips(db);
 }
 
-// Os trechos de áudio só servem para a conferência. Saem quando a sessão é publicada ou fica 30 dias parada.
+// Os trechos de áudio e os vetores de voz só servem para a conferência. Saem quando a sessão é publicada ou fica 30 dias parada.
 export const dropClips = db => db.query(`UPDATE pia_server.legacy_sessions SET speakers=(
-    SELECT jsonb_agg(jsonb_set(s,'{clips}',(SELECT coalesce(jsonb_agg(c-'audio' ORDER BY n),'[]')
+    SELECT jsonb_agg(jsonb_set(s-'vector','{clips}',(SELECT coalesce(jsonb_agg(c-'audio' ORDER BY n),'[]')
       FROM jsonb_array_elements(s->'clips') WITH ORDINALITY AS x(c,n))) ORDER BY i)
     FROM jsonb_array_elements(speakers) WITH ORDINALITY AS y(s,i))
   WHERE jsonb_array_length(speakers)>0 AND (state='published' OR updated_at<now()-interval '30 days')`);
@@ -136,8 +136,7 @@ function reason(error,state) {
 const known = message => Object.assign(new Error(message),{public:true});
 
 export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaigns,profileConfig,exclusive,busy,published,
-  // Guardar perfis de voz depende de a Política de Privacidade em vigor cobrir esse dado.
-  keepVoices=process.env.PIA_PODCAST_VOICE_PROFILES==='1',call=callWorker,now=Date.now,budget=600}) {
+  call=callWorker,now=Date.now,budget=600}) {
   let running = null, cleaned = now();
 
   // O endereço do arquivo vem do catálogo. O pedido traz só a referência da sessão.
@@ -161,6 +160,7 @@ export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaig
     const campaign = await campaignOf(pool,account,row);
     const names = [...new Set([campaign?.narrator,...Object.keys(campaign?.players||{}),...people.map(p=>p.name)].filter(Boolean))];
     return {state:job?.state || 'available',step:steps[job?.step],percent:job?.percent,error:job?.error,people:names,
+      saved:(await knownVoices(pool,account.id)).map(p=>p.name),
       narrator:campaign?.narrator,characters:campaign?.players || {},names:job?.names,
       draft:job?.draft && {...job.draft,key:undefined},
       speakers:job?.speakers?.map(({vector,...speaker})=>speaker)};
@@ -189,7 +189,8 @@ export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaig
       expect('review','ready','published');
       const names = validateNames(data.names,job.speakers.length);
       await set('composing',',names=$5,draft=NULL',[JSON.stringify(names)]);
-      if (keepVoices) await learn(account,audio,job.speakers,names);
+      // Sem a confirmação do consentimento, nenhuma voz nova é guardada.
+      await learn(account,audio,job.speakers,names,data.remember===true);
     } else if (data.action==='release') {
       expect('ready');
       if (data.draft!==job.draft?.draft) throw new Error('Os arquivos mudaram. Reabra a janela.');
@@ -197,16 +198,19 @@ export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaig
     } else if (data.action==='retry') {
       expect('failed');
       await set(job.failed_state,',failed_state=NULL');
+    } else if (data.action==='forget') {
+      if (typeof data.name!=='string') throw new Error('Ação inválida.');
+      await pool.query('DELETE FROM pia_server.podcast_voices WHERE account_id=$1 AND name=$2',[account.id,data.name]);
     } else throw new Error('Ação inválida.');
     void tick();
     return {ok:true};
   }
 
-  async function learn(account,audio,speakers,names) {
+  async function learn(account,audio,speakers,names,remember) {
     const people = new Map();
     speakers.forEach(({vector,seconds},index)=>{
       const name = names[index];
-      if (!name || !vector || seconds<minimumVoice) return;
+      if (!remember || !name || !vector || seconds<minimumVoice) return;
       const saved = people.get(name) || {vector:vector.map(()=>0),seconds:0};
       people.set(name,{vector:saved.vector.map((v,i)=>v+vector[i]*seconds),seconds:saved.seconds+seconds});
     });
@@ -218,7 +222,7 @@ export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaig
       INSERT INTO pia_server.podcast_voices(account_id,name,audio,vector,seconds)
       SELECT $1,v.name,$2,v.vector,v.seconds FROM jsonb_to_recordset($3::jsonb) AS v(name text,vector jsonb,seconds real)
       ON CONFLICT(account_id,name,audio) DO UPDATE SET vector=excluded.vector,seconds=excluded.seconds`,
-      [account.id,audio,JSON.stringify(rows),rows.map(r=>r.name)]);
+      [account.id,audio,JSON.stringify(rows),names.filter(Boolean)]);
   }
 
   async function step(job) {
@@ -240,10 +244,9 @@ export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaig
         finally { await saving; }
       };
       if (job.state==='separating') {
-        const result = await ask('separate',{budget,people:keepVoices?await knownVoices(pool,account.id,job.audio):[]});
+        const result = await ask('separate',{budget,people:await knownVoices(pool,account.id,job.audio)});
         if (!result.done) return await save('step=$4,percent=$5,attempts=0',[result.step,result.percent]);
-        await save("state='review',step=NULL,percent=NULL,attempts=0,speakers=$4",[JSON.stringify(
-          keepVoices?result.speakers:result.speakers.map(({vector,...speaker})=>speaker))]);
+        await save("state='review',step=NULL,percent=NULL,attempts=0,speakers=$4",[JSON.stringify(result.speakers)]);
       } else if (job.state==='composing') {
         const {sessions} = await readCatalog(pool,account.id);
         const row = sessions.find(s=>s.voices && s.storageRef===hash(job.audio.slice(0,-4)));

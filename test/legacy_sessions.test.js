@@ -12,7 +12,7 @@ const id=hash(stem);
 const speakers=[{seconds:900,vector:[1,0],clips:[{start:1,end:3,text:'Boa noite',audio:'bXAz'}],suggested:null,score:null},
   {seconds:300,vector:[0,1],clips:[],suggested:null,score:null},{seconds:12,vector:[0.6,0.8],clips:[],suggested:null,score:null}];
 
-async function harness(call,{missing=[],keepVoices=true}={}) {
+async function harness(call,{missing=[]}={}) {
   const db=new PGlite();
   await db.exec(`CREATE SCHEMA pia_server; CREATE TABLE pia_server.accounts(id bigint PRIMARY KEY,email text NOT NULL DEFAULT '',pro boolean DEFAULT true);
     INSERT INTO pia_server.accounts VALUES(1)`);
@@ -27,7 +27,7 @@ async function harness(call,{missing=[],keepVoices=true}={}) {
   await add(stem,{});
   await add('campaigns/Mesa/2026-01-01 - S02E01 - Com texto',{'Transcrição':'https://exemplo/x.txt'});
   const events=[];
-  const sessions=createLegacySessions({pool,readCatalog:catalog,listCampaigns,busy:()=>false,exclusive:fn=>fn(),keepVoices,
+  const sessions=createLegacySessions({pool,readCatalog:catalog,listCampaigns,busy:()=>false,exclusive:fn=>fn(),
     profileConfig:async()=>({nomes_reais:{roquescra:'Roque',dota01:'Dota'}}),
     resolveConfig:async()=>({missing,value:{id:'1',config:{},storage:{}}}),
     published:async(account,audio)=>events.push(audio),
@@ -67,7 +67,7 @@ test('separates, learns the voices, writes the files and publishes only when ask
   assert.equal(detail.speakers[0].clips[0].audio,'bXAz');
   assert.equal('vector' in detail.speakers[0],false);
   await assert.rejects(sessions.change(account,{action:'release',id,draft:'abc'}),/etapa/);
-  await sessions.change(account,{action:'names',id,names:['Caio','Roque',null]});
+  await sessions.change(account,{action:'names',id,names:['Caio','Roque',null],remember:true});
   await sessions.tick();
   assert.equal((await h.state()).status,'Revisar arquivos');
   const compose=calls.find(c=>c[0]==='compose')[1];
@@ -88,9 +88,11 @@ test('separates, learns the voices, writes the files and publishes only when ask
   assert.deepEqual(h.events,[stem+'.mp3']);
   // O áudio da conferência não fica guardado depois da publicação.
   assert.deepEqual((await sessions.detail(account,id)).speakers[0].clips,[{start:1,end:3,text:'Boa noite'}]);
-  // Corrigir um nome troca a voz aprendida nesta sessão.
+  const {rows:[{text}]}=await h.db.query('SELECT speakers::text AS text FROM pia_server.legacy_sessions');
+  assert.doesNotMatch(text,/vector/);
+  // Corrigir um nome apaga a voz que tinha sido guardada com o nome errado.
   await sessions.change(account,{action:'names',id,names:['Caio','Dota',null]});
-  assert.deepEqual((await knownVoices(h.pool,1)).map(p=>p.name),['Caio','Dota']);
+  assert.deepEqual((await knownVoices(h.pool,1)).map(p=>p.name),['Caio']);
 });
 
 test('waits while the service is busy and lets a failure be retried from the same step',async()=>{
@@ -114,21 +116,23 @@ test('waits while the service is busy and lets a failure be retried from the sam
   assert.equal((await h.state()).status,'Conferir vozes');
 });
 
-test('keeps no voice data unless voice profiles are on',async()=>{
+test('keeps a voice only with consent and forgets it on request',async()=>{
   const sent=[];
   const h=await harness(async(action,payload)=>{
     sent.push(payload);
     return action==='separate'?{done:true,speakers}:{draft:'abc',quick:'',full:'',text:''};
-  },{keepVoices:false});
+  });
   await h.sessions.change(h.account,{action:'start',id});
   await h.sessions.tick();
   await h.sessions.change(h.account,{action:'names',id,names:['Caio','Roque',null]});
   await h.sessions.tick();
   assert.equal((await h.state()).status,'Revisar arquivos');
   assert.deepEqual(sent[0].people,[]);
-  const {rows}=await h.db.query('SELECT speakers::text AS text FROM pia_server.legacy_sessions');
-  assert.doesNotMatch(rows[0].text,/vector/);
   assert.deepEqual(await knownVoices(h.pool,1),[]);
+  await h.sessions.change(h.account,{action:'names',id,names:['Caio','Roque',null],remember:true});
+  assert.deepEqual((await h.sessions.detail(h.account,id)).saved,['Caio','Roque']);
+  await h.sessions.change(h.account,{action:'forget',id,name:'Roque'});
+  assert.deepEqual((await h.sessions.detail(h.account,id)).saved,['Caio']);
 });
 
 test('validates the chosen names',()=>{

@@ -35,8 +35,8 @@ export const VERSOES = Object.freeze({
     Object.freeze({ versao: '1.0', vigencia: '2026-11-17', atualizacao: '2026-11-17', resumo: 'Primeira versão.', juridico: '1.0', sha256: 'a2ff6c287715f4c54d38b7d8796a07a4422537505b559893ed97126a0fcec3ad' }),
     // v1.1 (feature 0004): release legal v1.1, parecer do Advogado sobre 3862937 (favorável com ressalvas).
     Object.freeze({ versao: '1.1', vigencia: '2026-11-18', atualizacao: '2026-11-18', resumo: RESUMO_V1_1, juridico: '1.1', sha256: '3cbf9340a46b5e747739522c275f73a9611c2831e3848ec4836e188f3ebb153e' }),
-    // v2.0 em rascunho: depende do parecer do Advogado. Só aparece em npm run legal:preview.
-    Object.freeze({ versao: '2.0', vigencia: null, atualizacao: null, resumo: 'Podcast das sessões, e-mail da conta público no RSS e perfis de voz, guardados só com consentimento.', juridico: '2.0', sha256: null }),
+    // v2.0: publicada por decisão da Fabiana, sem parecer do Advogado (docs/legal.md).
+    Object.freeze({ versao: '2.0', vigencia: '2026-12-27', atualizacao: '2026-12-27', resumo: 'Podcast das sessões, e-mail da conta público no RSS e perfis de voz, guardados só com consentimento.', juridico: '2.0', sha256: '4a344882bf89f219f4604341c1fc53ce0867d13354451c96edc32c043f596497' }),
   ]),
   termos: Object.freeze([
     Object.freeze({ versao: '1.0', vigencia: '2026-11-17', atualizacao: '2026-11-17', resumo: 'Primeira versão.', juridico: '1.0', sha256: '9b9b7335fcd2ea0f138f36932c4b933f99e81a58bdb44c76bc4b862a013ce99f' }),

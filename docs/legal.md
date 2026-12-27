@@ -2,7 +2,11 @@
 
 Feature 0002. As páginas são públicas, sem login, em `/privacidade` e `/termos` (por exemplo `https://pia.travelrpg.com/privacidade`). Os links são montados a partir de `PIA_PUBLIC_URL`; não há domínio fixo no código.
 
-> **Estado atual:** v1.1 da Política e dos Termos publicada em 18/11/2026 (release legal v1.1, vigência e atualização 2026-11-18), com o parecer do Advogado sobre `3862937` (favorável com ressalvas) e os textos literais aplicados em `64a9fb0` e `f606f48` (O1 na Alternativa A, decisão do Diogo). Os trechos de `JURIDICO['1.1']` estão `revisado:true`, `pendencias()` está vazio e o `sha256` das duas páginas v1.1 está em `versoes.js` (privacidade `3cbf9340…`, termos `d1c0db23…`). `/privacidade` e `/termos` servem a v1.1; a v1.0 continua em `/privacidade/v1.0` e `/termos/v1.0`, com o mesmo `sha256`.
+> **Estado atual:** Política v2.0, com vigência em 27/12/2026, e Termos v1.1. A v2.0 da Política acrescenta o podcast das sessões, o e-mail da conta público no RSS e o perfil de voz (dado biométrico, só com consentimento).
+>
+> **Exceção à RN09 na v2.0:** ela **não teve parecer do Advogado** nem os 15 dias de aviso prévio da seção 13. A Fabiana mandou prosseguir em 27/12/2026. O motivo informado: não há usuários reais, só membros das mesas de RPG, e todos concordaram com o uso. `JURIDICO['2.0']` usa o helper `semParecer()`, em que `revisado:true` registra essa decisão. Pedir o parecer antes de abrir a PIA a outras pessoas.
+>
+> **Release v1.1:** v1.1 da Política e dos Termos publicada em 18/11/2026 (release legal v1.1, vigência e atualização 2026-11-18), com o parecer do Advogado sobre `3862937` (favorável com ressalvas) e os textos literais aplicados em `64a9fb0` e `f606f48` (O1 na Alternativa A, decisão do Diogo). Os trechos de `JURIDICO['1.1']` estão `revisado:true`, `pendencias()` está vazio e o `sha256` das duas páginas v1.1 está em `versoes.js` (privacidade `3cbf9340…`, termos `d1c0db23…`). `/privacidade` e `/termos` servem a v1.1; a v1.0 continua em `/privacidade/v1.0` e `/termos/v1.0`, com o mesmo `sha256`.
 >
 > **A v1.0 não chegou à produção:** foi aprovada e congelada em 17/11/2026 (release legal v1.0, `5ffd664`), mas nenhum deploy de produção a levou, e ela foi substituída pela v1.1 antes de ser publicada em produção (O2 do parecer da v1.1). A entrada da v1.0 em `versoes.js` (datas `2026-11-17` e `sha256`) não muda, porque a cópia congelada depende dela. O registro está no resumo da v1.1 no "Histórico de versões" e no `CHANGELOG.md`. Ficou fora desta release o R7 (aviso no momento da conexão do Suno): não há tela antes do login no servidor, e ele vira follow-up no app desktop.
 >
@@ -10,7 +14,7 @@ Feature 0002. As páginas são públicas, sem login, em `/privacidade` e `/termo
 >
 > **v1.1 (feature 0004, publicada em 18/11/2026; o texto abaixo descreve o estado de rascunho anterior ao release):** acrescenta a feature 0001 (Suno) sobre o texto final da v1.0, em `privacidade-v1.1.html`, `termos-v1.1.html` e `JURIDICO['1.1']`, com `vigencia`, `atualizacao` e `sha256` nulos em `versoes.js`. Só aparece em `npm run legal:preview` (sem rota `/v1.1`; `/privacidade` e `/termos` continuam na v1.0). Conferência contra o código e divergências com o rascunho: `docs/legal-v1.1-conferencia.md`. Os ajustes do parecer da feature 0003 (avisos sobre provedores de IA, Groq) ficam para uma v1.2, junto com a 0003.
 >
-> O parecer é de uma IA e não substitui a revisão de advogado inscrito na OAB. Nenhuma versão vai para produção sem parecer favorável sobre a mesma versão X.Y (RN09, CA25).
+> O parecer é de uma IA e não substitui a revisão de advogado inscrito na OAB. Nenhuma versão vai para produção sem parecer favorável sobre a mesma versão X.Y (RN09, CA25). A única exceção está registrada acima.
 
 ## Arquivos
 

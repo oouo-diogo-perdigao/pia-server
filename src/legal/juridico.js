@@ -80,7 +80,7 @@ const V1_0 = Object.freeze({
     "Quando o assistente lê o seu Gmail, Google Drive, Google Agenda ou dados da sua conta Microsoft para atender a um pedido seu, ele envia ao provedor de modelo de linguagem que você escolheu o conteúdo necessário para gerar a resposta. A chave de API e a conta no Gemini ou na Groq são suas: você as cria no site do provedor e as cadastra na PIA. A PIA não usa esse conteúdo para treinar os próprios modelos. O que o provedor faz com o conteúdo depende dos termos da conta que você usa nele, que são aceitos por você diretamente com esse provedor. Na camada gratuita do Gemini, por exemplo, o Google pode usar o conteúdo enviado para melhorar os produtos dele, inclusive com revisão humana. Pelos termos do próprio Google, isso não ocorre na camada paga, e o Ollama roda no seu próprio computador. Antes de usar a PIA com Gmail, Drive, Agenda ou Microsoft, confira os termos do provedor de IA escolhido. Se não quiser que esse conteúdo possa ser usado pelo provedor, use uma camada paga ou o Ollama local. Esse conteúdo não é guardado pela PIA além do histórico da conversa, que fica no seu computador e, se você usar o perfil compartilhado, é sincronizado de forma cifrada com a PIA Server."),
 });
 
-// Helper para trechos de um conjunto novo em rascunho (revisado:false até o parecer dele). Em uso no conjunto '2.0'.
+// Helper para trechos de um conjunto novo em rascunho (revisado:false até o parecer dele). Sem uso desde a v2.0.
 const rascunho = (pendencia, assunto, texto) => Object.freeze({ texto, revisado: false, pendencia, assunto });
 
 const V1_1 = Object.freeze({
@@ -110,24 +110,26 @@ const V1_1 = Object.freeze({
     'Os direitos e limites de uso das músicas geradas pelo Suno, pelo Gemini ou por outros provedores seguem os termos de cada provedor e o plano que você tem nele. No Suno, por exemplo, músicas feitas no plano gratuito só podem ser usadas para fins pessoais e não comerciais, conforme os termos do Suno. A PIA não concede direitos sobre essas músicas. Músicas geradas por modelos locais seguem as licenças desses modelos. Cabe a você verificar esses termos antes de usar as músicas, inclusive para fins comerciais.'),
 });
 
-// v2.0 da Política (rascunho): podcast das sessões, e-mail público no RSS e perfis de voz. Sem parecer do Advogado.
-// O código só guarda perfis de voz com PIA_PODCAST_VOICE_PROFILES=1, que depende desta versão estar em vigor.
+// v2.0 da Política (2026-12-27): podcast das sessões, e-mail público no RSS e perfis de voz. NÃO teve parecer do Advogado:
+// publicada por decisão da Fabiana em 27/12/2026 (docs/legal.md). Aqui, revisado:true registra essa decisão, não um parecer.
+// Publicado sem parecer, por decisão registrada em docs/legal.md.
+const semParecer = (pendencia, assunto, texto) => Object.freeze({ texto, revisado: true, pendencia, assunto });
 const V2_0 = Object.freeze({
   ...V1_1,
-  PODCAST_DADOS: rascunho('V2', 'dados do podcast',
+  PODCAST_DADOS: semParecer('V2', 'dados do podcast',
     'Quando você usa a PIA para publicar o podcast das suas sessões, ela transcreve as falas e gera legendas, resumo e a lista de quem participou, com os nomes ou apelidos que você cadastra para o narrador, os jogadores e os personagens, inclusive de pessoas que não usam a PIA. O texto da sessão é enviado ao Gemini para gerar o resumo. O áudio final, a transcrição, as legendas e o resumo são publicados no armazenamento que você configura e ficam acessíveis a qualquer pessoa.'),
-  PODCAST_EMAIL_RSS: rascunho('V2', 'e-mail público no RSS',
+  PODCAST_EMAIL_RSS: semParecer('V2', 'e-mail público no RSS',
     'O e-mail da sua conta da PIA aparece como e-mail do dono no RSS de cada podcast que você publica. O RSS é público: aplicativos de podcast e qualquer pessoa podem ler e guardar esse e-mail.'),
-  PODCAST_TRECHOS_AUDIO: rascunho('V2', 'trechos de áudio para conferência',
-    'Para sessões que só têm o áudio completo, a PIA separa as falas por voz e guarda trechos de até 10 segundos de cada voz para você confirmar quem é.'),
-  PERFIL_DE_VOZ: rascunho('V2', 'perfil de voz (dado biométrico)',
-    'Perfil de voz: uma sequência de números calculada a partir da fala de uma pessoa, guardada com o nome que você confirma. Ele é um dado pessoal sensível (biométrico). A PIA só guarda o perfil das pessoas que consentiram, inclusive das que não usam a PIA, e cada uma pode retirar o consentimento a qualquer momento pelo e-mail {{CONTATO_EMAIL}}. Sem o perfil, a ferramenta continua funcionando, e você escolhe os nomes em cada sessão.'),
-  PERFIL_DE_VOZ_FINALIDADE: rascunho('V2', 'finalidade do perfil de voz',
+  PODCAST_TRECHOS_AUDIO: semParecer('V2', 'trechos de áudio para conferência',
+    'Para sessões que só têm o áudio completo, a PIA separa as falas por voz. Enquanto você não confirma quem é cada uma, ela guarda trechos de cerca de 10 segundos e os números calculados para distinguir as vozes.'),
+  PERFIL_DE_VOZ: semParecer('V2', 'perfil de voz (dado biométrico)',
+    'Perfil de voz: uma sequência de números calculada a partir da fala de uma pessoa, guardada com o nome que você confirma, para uso nas próximas sessões. Ele é um dado pessoal sensível (biométrico). A PIA só guarda o perfil das pessoas que consentiram, inclusive das que não usam a PIA, e cada uma pode retirar o consentimento a qualquer momento pelo e-mail {{CONTATO_EMAIL}}. Sem o perfil, a ferramenta continua funcionando, e você escolhe os nomes em cada sessão.'),
+  PERFIL_DE_VOZ_FINALIDADE: semParecer('V2', 'finalidade do perfil de voz',
     'O perfil de voz serve apenas para sugerir quem está falando nas próximas sessões da sua própria conta. Ele não é usado para autenticar pessoas, não é comparado com vozes de outras contas, não é compartilhado com terceiros e não é usado para treinar modelos de IA.'),
-  PERFIL_DE_VOZ_BASE_LEGAL: rascunho('V2', 'base legal do perfil de voz',
+  PERFIL_DE_VOZ_BASE_LEGAL: semParecer('V2', 'base legal do perfil de voz',
     'consentimento específico e destacado da pessoa (art. 11, inciso I, da LGPD), para guardar o perfil de voz.'),
-  PODCAST_RETENCAO: rascunho('V2', 'retenção dos dados do podcast',
-    'Os trechos de áudio usados para conferir as vozes são apagados do banco de dados quando os arquivos da sessão são publicados ou, no máximo, depois de 30 dias sem uso. Os perfis de voz ficam guardados até a pessoa retirar o consentimento, você pedir a eliminação ou a conta ser excluída. Os arquivos publicados no seu armazenamento não são apagados com a conta.'),
+  PODCAST_RETENCAO: semParecer('V2', 'retenção dos dados do podcast',
+    'Os trechos de áudio e os números usados para conferir as vozes são apagados do banco de dados quando os arquivos da sessão são publicados ou, no máximo, depois de 30 dias sem uso. Os perfis de voz ficam guardados até a pessoa retirar o consentimento, você pedir a eliminação ou a conta ser excluída. Os arquivos publicados no seu armazenamento não são apagados com a conta.'),
 });
 
 export const JURIDICO = Object.freeze({ '1.0': V1_0, '1.1': V1_1, '2.0': V2_0 });

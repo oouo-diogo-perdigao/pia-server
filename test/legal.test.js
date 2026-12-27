@@ -361,10 +361,10 @@ test('sem nenhuma versão publicada, a atual é a última em rascunho e legalFil
     /ordem crescente/);
 });
 
-test('conteúdo real do repositório renderiza publicado (v1.0 e v1.1 finais), com dados reais e todos os trechos jurídicos', () => {
+test('conteúdo real do repositório renderiza publicado (Política v2.0, Termos v1.1), com dados reais e todos os trechos jurídicos', () => {
   const entradas = new Map(legalFiles('https://pia.travelrpg.com'));
-  assert.deepEqual([...entradas.keys()], ['/privacidade', '/privacidade/v1.0', '/privacidade/v1.1', '/termos', '/termos/v1.0', '/termos/v1.1'],
-    'v1.0 e v1.1 publicadas: atuais e cópias congeladas');
+  assert.deepEqual([...entradas.keys()], ['/privacidade', '/privacidade/v1.0', '/privacidade/v1.1', '/privacidade/v2.0', '/termos', '/termos/v1.0', '/termos/v1.1'],
+    'atuais e cópias congeladas de todas as versões publicadas');
   const privacidade = entradas.get('/privacidade')[1];
   const termos = entradas.get('/termos')[1];
   assert.match(privacidade, /<link rel="canonical" href="https:\/\/pia\.travelrpg\.com\/privacidade">/);
@@ -372,21 +372,22 @@ test('conteúdo real do repositório renderiza publicado (v1.0 e v1.1 finais), c
   assert.match(privacidade, /contato@travelrpg\.com/);
   assert.match(termos, /comarca de Belo Horizonte\/MG/);
   const ambos = privacidade + termos;
+  const ambosV11 = entradas.get('/privacidade/v1.1')[1] + entradas.get('/termos/v1.1')[1];
   const ambosV10 = entradas.get('/privacidade/v1.0')[1] + entradas.get('/termos/v1.0')[1];
-  for (const [conjunto, paginas] of [['1.0', ambosV10], ['1.1', ambos]]) {
+  for (const [conjunto, paginas] of [['1.0', ambosV10], ['1.1', ambosV11], ['2.0', ambos]]) {
     for (const [chave, trecho] of Object.entries(JURIDICO[conjunto])) {
-      assert.equal(trecho.revisado, true, `${conjunto} ${chave} aprovado no parecer (release legal v${conjunto})`);
+      assert.equal(trecho.revisado, true, `${conjunto} ${chave} aprovado para publicação`);
       if (chave === 'AVISO_GRAVACAO_DISCORD') continue; // só no embed do Discord (F2-10)
       assert.ok(paginas.includes(escapeHtml(renderTokens(trecho.texto, DADOS))), `${conjunto} ${chave} usado em alguma página`);
     }
   }
   const corpo = (html) => html.slice(html.indexOf('<h2 id="em-resumo">'), html.indexOf('<h2 id="historico-de-versoes"'));
-  for (const documento of ['privacidade', 'termos']) {
+  for (const [documento, versao] of [['privacidade', '2.0'], ['termos', '1.1']]) {
     const atual = corpo(entradas.get(`/${documento}`)[1]);
     assert.ok(atual.length > 1000);
-    assert.equal(atual, corpo(entradas.get(`/${documento}/v1.1`)[1]), `/${documento} serve o mesmo texto da cópia congelada v1.1`);
+    assert.equal(atual, corpo(entradas.get(`/${documento}/v${versao}`)[1]), `/${documento} serve o mesmo texto da cópia congelada v${versao}`);
     assert.notEqual(atual, corpo(entradas.get(`/${documento}/v1.0`)[1]), `/${documento} deixou de servir a v1.0 (release legal v1.1)`);
-    assert.match(entradas.get(`/${documento}`)[1], /Versão <strong>1\.1<\/strong>/);
+    assert.ok(entradas.get(`/${documento}`)[1].includes(`Versão <strong>${versao}</strong>`));
   }
   for (const [, html, headers] of entradas.values()) {
     assert.deepEqual(headers, { 'Cache-Control': 'public, max-age=3600' }, 'publicado: cache público, sem noindex');
@@ -444,9 +445,7 @@ test('legalFooter tem os dois links relativos e o texto de ciência opcional', (
 });
 
 test('pendencias lista trechos sem revisão e datas nulas', () => {
-  // v1.0 e v1.1 publicadas. Só a v2.0 da Política está em rascunho, à espera do parecer.
-  assert.equal(pendencias().length, 9);
-  assert.ok(pendencias().every((p) => p.conjunto === '2.0' || p.versao === '2.0'), JSON.stringify(pendencias()));
+  assert.deepEqual(pendencias(), []);
   // Mesmo conteúdo real em estado de rascunho (fixture): todos os trechos e todas as datas aparecem.
   const juridicoRascunho = Object.fromEntries(Object.entries(JURIDICO).map(([conjunto, trechos]) =>
     [conjunto, Object.fromEntries(Object.entries(trechos).map(([chave, t]) => [chave, { ...t, revisado: false }]))]));
@@ -481,7 +480,7 @@ test('src/legal.js não importa db.js (nem auth.js), direta ou indiretamente (T0
   const saida = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
     cwd: new URL('..', import.meta.url), env, encoding: 'utf8',
   });
-  assert.equal(saida, '6', '/privacidade, /privacidade/v1.0, /privacidade/v1.1, /termos, /termos/v1.0 e /termos/v1.1');
+  assert.equal(saida, '7', '/privacidade, /privacidade/v1.0, /privacidade/v1.1, /privacidade/v2.0, /termos, /termos/v1.0 e /termos/v1.1');
 });
 
 // ── F2-02: conteúdo da v1.0 (DevFullstack Time 2) ─────────────────────────────────────────────
@@ -877,11 +876,11 @@ test('F2-09/0004: v1.1 mantém as regras da v1.0 (RN11, CA28, Caminho A, Termos 
   }
   // Release legal v1.1 (2026-11-18): /privacidade e /termos servem a v1.1; a v1.0 segue em /v1.0, sem o Suno.
   const entradas = new Map(legalFiles('https://pia.travelrpg.com'));
-  assert.deepEqual([...entradas.keys()], ['/privacidade', '/privacidade/v1.0', '/privacidade/v1.1', '/termos', '/termos/v1.0', '/termos/v1.1']);
+  assert.deepEqual([...entradas.keys()], ['/privacidade', '/privacidade/v1.0', '/privacidade/v1.1', '/privacidade/v2.0', '/termos', '/termos/v1.0', '/termos/v1.1']);
   for (const documento of ['privacidade', 'termos']) {
     const r = renderDocumento(documento, '1.1', 'https://pia.travelrpg.com');
     assert.equal(r.rascunho, false);
-    assert.match(entradas.get('/' + documento)[1], /Suno/, 'a atual é a v1.1');
+    assert.match(entradas.get('/' + documento)[1], /Suno/, 'a atual parte da v1.1');
     assert.match(entradas.get('/' + documento)[1], /substituída por esta antes de ser publicada em produção/, 'histórico de versões com a nota da v1.0');
     assert.doesNotMatch(entradas.get('/' + documento + '/v1.0')[1], /suno/i, 'a cópia congelada v1.0 não cita o Suno');
     assert.doesNotMatch(entradas.get('/' + documento + '/v1.0')[1], /1\.1/, 'a cópia congelada v1.0 não cita a v1.1');
@@ -955,4 +954,12 @@ test('F2-02: trechos jurídicos da v1.0 com as redações exatas do parecer (Cam
   assert.doesNotMatch(secao6, /legal-pendente|EM REVISÃO JURÍDICA/, 'sem selo depois do parecer final');
   for (const trecho of Object.values(v1)) assert.doesNotMatch(trecho.texto + trecho.assunto, /[[\]<>]/, 'texto puro, sem colchetes nem HTML');
   for (const trecho of Object.values(v1)) assert.doesNotMatch(trecho.texto, /\{\{(?!CONTATO_EMAIL|CONTROLADOR_NOME|IDADE_MINIMA)[A-Z_]+\}\}/, 'só tokens de dados');
+});
+
+test('Política v2.0 cobre o podcast, o e-mail público no RSS e o perfil de voz com consentimento', () => {
+  const texto = textoVisivel(renderDocumento('privacidade', '2.0', 'https://pia.travelrpg.com').html);
+  for (const termo of [/e-mail da sua conta da PIA aparece como e-mail do dono no RSS/, /dado pessoal sensível \(biométrico\)/,
+    /só guarda o perfil das pessoas que consentiram/, /art\. 11, inciso I/, /depois de 30 dias sem uso/]) assert.match(texto, termo);
+  const ids = (documento, versao) => [...renderDocumento(documento, versao, 'https://pia.travelrpg.com').html.matchAll(/<h2 id="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids('privacidade', '2.0'), ids('privacidade', '1.1'), 'mesmas seções da v1.1');
 });

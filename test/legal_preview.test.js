@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-test('npm run legal:preview -- --out gera as páginas publicadas (v1.0 e v1.1 finais), sem PG* nem GOOGLE_*', () => {
+test('npm run legal:preview -- --out gera as páginas publicadas (todas finais), sem PG* nem GOOGLE_*', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pia-legal-preview-'));
   try {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -26,10 +26,10 @@ test('npm run legal:preview -- --out gera as páginas publicadas (v1.0 e v1.1 fi
     // Release legal v1.1 (2026-11-18): a v1.1 publicada, com /v1.1, e servida como atual.
     assert.match(index, /\/preview\/privacidade\/v1\.1<\/a> \(publicada\)/);
     assert.match(index, /\/preview\/termos\/v1\.1<\/a> \(publicada\)/);
-    assert.match(index, /\/preview\/privacidade\/v2\.0<\/a> \(rascunho/, 'v2.0 da Política à espera do parecer');
+    assert.doesNotMatch(index, /rascunho|com pendências/, 'release legal v1.1: nada em rascunho');
     for (const name of ['privacidade_v1.1.html', 'termos_v1.1.html']) assert.ok(files.includes(name), name);
-    assert.match(readFileSync(join(dir, 'privacidade.html'), 'utf8'), /Versão <strong>1\.1<\/strong>/);
-    for (const name of files.filter((f) => f !== 'index.html' && !f.includes('v2.0'))) {
+    assert.match(readFileSync(join(dir, 'privacidade.html'), 'utf8'), /Versão <strong>2\.0<\/strong>/);
+    for (const name of files.filter((f) => f !== 'index.html')) {
       assert.doesNotMatch(readFileSync(join(dir, name), 'utf8'), /\[|RASCUNHO|noindex|legal-pendente/, `${name} sem selo, faixa nem noindex`);
     }
   } finally {

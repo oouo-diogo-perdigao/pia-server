@@ -1013,6 +1013,22 @@ function voiceLine(speaker,index,data) {
   return box;
 }
 
+function drawSaved(row,names) {
+  el('voices-saved').replaceChildren(...(names.length?[node('small','Vozes guardadas:')]:[]),...names.map(name=>{
+    const button=node('button','Apagar a voz de '+name);
+    button.type='button';
+    button.onclick=async()=>{
+      button.disabled=true;
+      try {
+        await voicesRequest({method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({action:'forget',id:row.storageRef,name})});
+        drawSaved(row,names.filter(n=>n!==name));
+      } catch (error) { el('voices-error').textContent=error.message; button.disabled=false; }
+    };
+    return button;
+  }));
+}
+
 function drawVoices(row,data,correcting=false) {
   const {state}=data, choosing=state==='review'||correcting, waiting=['separating','composing','releasing'].includes(state);
   el('voices-info').textContent=choosing?'Ouça os trechos e confirme quem é cada voz. Se a mesma pessoa aparecer em mais de uma voz, repita o nome. Ao continuar, o Gemini escreve o resumo e pode gerar custos.':{
@@ -1029,6 +1045,9 @@ function drawVoices(row,data,correcting=false) {
     el('voices-info').textContent+=' '+(data.step?data.step+' · '+Math.round(data.percent||0)+'%':'Na fila.');
   }
   voicesList.replaceChildren(...(choosing?data.speakers.map((s,i)=>voiceLine(s,i,data)):[]));
+  el('voices-memory').hidden=!choosing;
+  el('voices-remember').checked=false;
+  drawSaved(row,data.saved||[]);
   const draft=state==='ready'&&!correcting;
   el('voices-draft').hidden=!draft;
   if (draft) for (const key of ['quick','full','text']) el('voices-'+key).textContent=data.draft[key];
@@ -1048,7 +1067,7 @@ function drawVoices(row,data,correcting=false) {
     el('voices-error').textContent='';
     try {
       await voicesRequest({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id:row.storageRef,
-        ...(action==='names'&&{names:[...voicesList.children].map(line=>line.choice())}),
+        ...(action==='names'&&{names:[...voicesList.children].map(line=>line.choice()),remember:el('voices-remember').checked}),
         ...(action==='release'&&{draft:data.draft.draft})})});
       version=undefined;
       void load();
@@ -1078,7 +1097,7 @@ function openVoices(row) {
   el('voices-name').textContent=sessionName(row);
   el('voices-info').textContent='Consultando…';
   el('voices-error').textContent='';
-  for (const id of ['progress','draft','submit','back']) el('voices-'+id).hidden=true;
+  for (const id of ['progress','memory','draft','submit','back']) el('voices-'+id).hidden=true;
   voicesModal.showModal();
   return pollVoices(row,turn);
 }
