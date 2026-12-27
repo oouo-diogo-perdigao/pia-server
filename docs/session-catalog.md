@@ -40,6 +40,12 @@ Em Gerenciar campanhas, a opção + Nova campanha cria o cadastro. A pasta no ar
 
 Em Gravações, Jogadores e nicks liga o nome real aos usuários do Discord e ao ID usado nas menções. O nome precisa ser igual ao da campanha. GET e POST /api/podcast/people usam pia_server.podcast_people, com controle de revisão. Enquanto a conta não salvar pela web, valem nomes_reais e discord_users do perfil enviado pelo desktop. Depois do primeiro salvamento, a tabela substitui os dois campos e edições feitas no desktop deixam de valer no servidor. Inclua a tabela no backup do esquema.
 
+Em Gravações, Configurações reúne formatos publicados, duração mínima, dados do feed, tratamento de áudio, armazenamento e canais da Tav.gg. GET e POST /api/podcast/settings usam pia_server.podcast_settings, com a mesma regra: o perfil do desktop vale até o primeiro salvamento pela web. Com pessoas e configurações salvas, a conta processa sem perfil do desktop. O e-mail do feed começa em branco, porque é público. A troca de armazenamento é recusada quando o destino difere da origem cadastrada em session_sources. Inclua a tabela no backup do esquema.
+
+Reconstruir feeds (POST /api/podcast/feeds) executa src/feed_rebuild.py com o código de RSS de vendor/pia-podcast, uma campanha ativa por vez e com session_sources bloqueada. Em seguida, reaplica edições e episódios movidos. A operação é recusada durante uma publicação e repete a campanha se um arquivo mudar no meio. O andamento fica em memória e se perde em um reinício, sem deixar feed pela metade. Ao atualizar o worker, confira se rssTranscriptionUpdate.py continua igual ao de vendor.
+
+Depois da publicação, o servidor anuncia no canal da gravação no Discord e nos canais escolhidos da Tav.gg, sem as menções do Discord. A pendência guarda o que falta por canal. Retomar o anúncio não repete o que já foi confirmado.
+
 ## Fontes e limites
 
 - A inicialização cria as tabelas pia_server.session_catalog e pia_server.session_sources no PostgreSQL existente. Inclua também pia_server.campaigns e pia_server.episode_moves no backup do esquema. A remoção da conta exclui seus registros em cascata.

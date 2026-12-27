@@ -18,6 +18,9 @@ import { delimiter, resolve } from 'node:path';
 import { Routes } from 'discord.js';
 import { createPodcastWorker } from './podcast_worker.js';
 import { profilePodcastConfig, resolvePodcastConfig } from './podcast_config.js';
+import { listSettings, saveSettings, storageAccounts } from './podcast_settings.js';
+import { createFeedRebuilder } from './feed_rebuild.js';
+import { deliverAnnouncement, sendTaverns, tavernsChannels } from './taverns.js';
 import { listPeople, savePeople } from './podcast_people.js';
 import { createServerRecordingRunner, isServerRecording, listProcessedSessions,
   podcastSessionsForDevice } from './server_recording.js';
@@ -382,6 +385,11 @@ async function route(req, res) {
   }
   if (req.method === 'GET' && path === '/api/podcast/people')
     return json(res, 200, await listPeople(pool, account.id, () => profilePodcastConfig(account)));
+  if (req.method === 'GET' && path === '/api/podcast/settings')
+    return json(res, 200, { ...await listSettings(pool, account.id, () => profilePodcastConfig(account)),
+      accounts: await storageAccounts(account) });
+  if (req.method === 'GET' && path === '/api/podcast/taverns') return json(res, 200, await tavernsChannels(account));
+  if (req.method === 'GET' && path === '/api/podcast/feeds') return json(res, 200, feedState(account));
   if (req.method === 'GET' && path === '/api/devices') return json(res, 200, await devices(account));
   if (req.method === 'GET' && path === '/api/secretary') return json(res, 200, await preferences(account));
   if (req.method === 'GET' && path === '/api/connectors') return json(res, 200, await publicConnectors(account));
@@ -403,6 +411,11 @@ async function route(req, res) {
     return json(res,200,saved);
   }
   if (path === '/api/podcast/people') return json(res, 200, await savePeople(pool, account.id, data));
+  if (path === '/api/podcast/settings') return json(res, 200, await saveSettings(pool, account, data));
+  if (path === '/api/podcast/feeds') {
+    await feedRebuilder.start(account);
+    return json(res, 200, feedState(account));
+  }
   if (path === '/api/sessions/parts') {
     return json(res,200,await partsRequest(pool,account,data,()=>saveRows(pool,account.id,'recording',recordingRows(account,recordings(account)))));
   }
@@ -535,20 +548,38 @@ function podcastContextConfigured(raw) {
   }
 }
 const podcastWorkerReady = Boolean(podcastRoot && podcastPython && podcastContextConfigured(podcastAppContext));
+const podcastEnv = podcastRoot ? {
+  ...Object.fromEntries(['PATH', 'Path', 'HOME', 'USERPROFILE', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR']
+    .filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]])),
+  PYTHONPATH: [resolve(podcastRoot, 'Plugins/Apps/podcast_automation/src'), resolve(podcastRoot)].join(delimiter),
+  PYTHONIOENCODING: 'utf-8',
+  PYTHONDONTWRITEBYTECODE: '1',
+} : undefined;
 const podcastWorker = createPodcastWorker({
   command: podcastPython,
   args: ['-m', 'podcast_automation.server_worker'],
   cwd: podcastRoot,
-  env: podcastRoot ? {
-    ...Object.fromEntries(['PATH', 'Path', 'HOME', 'USERPROFILE', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR']
-      .filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]])),
-    PYTHONPATH: [resolve(podcastRoot, 'Plugins/Apps/podcast_automation/src'), resolve(podcastRoot)].join(delimiter),
-    PYTHONIOENCODING: 'utf-8',
-    PYTHONDONTWRITEBYTECODE: '1',
-    ...(podcastWorkerReady ? { PIA_APP_CONTEXT: podcastAppContext } : {}),
-  } : undefined,
+  env: podcastEnv && { ...podcastEnv, ...(podcastWorkerReady ? { PIA_APP_CONTEXT: podcastAppContext } : {}) },
 });
 const podcastConfig = (account) => resolvePodcastConfig(account, { workerReady: podcastWorkerReady });
+// Mesas ativas, como o worker recebe: o que está no catálogo prevalece sobre o perfil do desktop.
+const processingConfig = async account => {
+  const result = await podcastConfig(account);
+  if (result.value) {
+    const campaigns = await listCampaigns(pool, account.id);
+    if (campaigns.length) result.value.config = overlay(result.value.config, campaigns);
+    if (!Object.keys(result.value.config.campaign_details).length && !result.missing.includes('campanha')) result.missing.push('campanha ativa');
+  }
+  return result;
+};
+const feedRebuilder = createFeedRebuilder({ pool, resolveConfig: processingConfig,
+  // PIA_PODCAST_PYTHON pode ser o cliente do worker remoto. Os feeds são refeitos aqui, com o Python da imagem.
+  worker: { command: 'python3', cwd: podcastRoot, env: podcastEnv },
+  publishing: account => recordings(account).some(({ meta }) => meta.publication?.status === 'publishing') });
+const feedState = account => {
+  const { finished, ...state } = feedRebuilder.status(account.id) || {};
+  return state;
+};
 const panelRuntime = (meta, account) => {
   const runtime = runtimes.get(runtimeKey(meta.botAccountId ?? account.id, meta.botSlot))?.runtime;
   return runtime?.client.isReady() ? runtime : null;
@@ -583,32 +614,27 @@ function connectRecordingPanels(runtime) {
 const serverRecording = createServerRecordingRunner({
   worker: podcastWorker,
   prepareArchive: prepareServerArchive,
-  resolveConfig: async account => {
-    const result=await podcastConfig(account);
-    if (result.value) {
-      const campaigns=await listCampaigns(pool,account.id);
-      if (campaigns.length) result.value.config=overlay(result.value.config,campaigns);
-      if (!Object.keys(result.value.config.campaign_details).length) result.missing.push('campanha ativa');
-    }
-    return result;
-  },
+  resolveConfig: processingConfig,
   panelsFor: (meta, account) => panelRuntime(meta, account)?.panels,
   hasActiveRecording,
   cleanupLocal: cleanupRecordingLocalFiles,
   async announce(meta, announcement, account, savePending) {
-    const runtime = panelRuntime(meta, account);
-    if (!runtime || !Array.isArray(announcement?.parts) || !announcement.parts.length) {
-      throw new Error('Anúncio indisponível');
-    }
-    const mentions = Array.isArray(announcement.mentions)
-      ? announcement.mentions.filter((item) => typeof item === 'string' && /^\d{17,20}$/.test(item))
-      : [];
-    for (const [index,content] of announcement.parts.entries()) {
-      await runtime.client.rest.post(Routes.channelMessages(meta.noticeChannelId), {
-        body: { content, allowed_mentions: { parse: [], users: mentions } },
-      });
-      savePending({...announcement,parts:announcement.parts.slice(index+1)});
-    }
+    await deliverAnnouncement(announcement, {
+      save: savePending,
+      async channels() {
+        const { settings } = await listSettings(pool, account.id, () => profilePodcastConfig(account));
+        return settings.taverns.notify ? settings.taverns.channels : [];
+      },
+      async discord(content, mentions) {
+        const runtime = panelRuntime(meta, account);
+        if (!runtime) throw new Error('Bot indisponível');
+        const users = Array.isArray(mentions) ? mentions.filter((item) => typeof item === 'string' && /^\d{17,20}$/.test(item)) : [];
+        await runtime.client.rest.post(Routes.channelMessages(meta.noticeChannelId), {
+          body: { content, allowed_mentions: { parse: [], users } },
+        });
+      },
+      taverns: (destination, content) => sendTaverns(account, destination, content),
+    });
   },
 });
 async function reconcile() {

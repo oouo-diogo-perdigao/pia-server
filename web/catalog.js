@@ -720,6 +720,135 @@ el('people-form').onsubmit=async e=>{
   }
 };
 
+const settingsModal=el('settings-dialog');
+const settingsForm=el('settings-form');
+const audioFields=[['silence_threshold_db','Limiar de silêncio','dB'],['minimum_silence_seconds','Silêncio mínimo para cortar','s'],
+  ['keep_silence_seconds','Silêncio mantido no corte','s'],['fade_seconds','Fade nos cortes','s'],
+  ['compressor_threshold_db','Compressor, limiar','dB'],['compressor_ratio','Compressor, razão',': 1'],
+  ['compressor_attack_ms','Compressor, ataque','ms'],['compressor_release_ms','Compressor, liberação','ms'],
+  ['loudness_lufs','Volume alvo','LUFS'],['loudness_range','Faixa de volume','LU'],['true_peak_db','Pico máximo','dBTP']];
+for (const [key,label,unit] of audioFields) {
+  const field=node('label',label+' ('+unit+')'), input=node('input');
+  input.name='audio.'+key;
+  input.type='number';
+  input.step='any';
+  input.required=true;
+  // Um campo inválido dentro da seção fechada não receberia foco.
+  input.oninvalid=()=>{ input.closest('details').open=true; };
+  field.append(input);
+  el('settings-audio').append(field);
+}
+let settingsRevision, settingsData, savingSettings=false, feedTimer;
+const settingsField=name=>settingsForm.elements.namedItem(name);
+async function podcastRequest(name,payload) {
+  const response=await fetch('/api/podcast/'+name,payload ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)} : {cache:'no-store'});
+  const data=await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error(data.error||'Não foi possível acessar as configurações.');
+  return data;
+}
+function fillSettings({settings,accounts}) {
+  settingsData=settings;
+  for (const [key,value] of Object.entries(settings.outputs)) settingsField('outputs.'+key).checked=value;
+  for (const [key,value] of Object.entries(settings.publication)) settingsField('publication.'+key).value=value;
+  for (const [key,value] of Object.entries(settings.audio)) {
+    if (key==='remove_silence') settingsField('audio.'+key).checked=value;
+    else settingsField('audio.'+key).value=value;
+  }
+  settingsField('minimum').value=settings.minimumSeconds/60;
+  const account=settingsField('storage.account'), bucket=settingsField('storage.bucket');
+  account.replaceChildren(new Option('Escolha uma conta',''),...accounts.map(a=>new Option(a.name,a.id)));
+  account.value=accounts.some(a=>a.id===settings.storage.account) ? settings.storage.account : '';
+  account.onchange=()=>{ bucket.placeholder=accounts.find(a=>a.id===account.value)?.bucket||''; };
+  account.onchange();
+  bucket.value=settings.storage.bucket;
+  settingsField('taverns.notify').checked=settings.taverns.notify;
+}
+function tavernsChoices(channels,selected) {
+  const known=new Set(channels.map(c=>c.value));
+  const list=[...channels,...selected.filter(value=>!known.has(value)).map(value=>({value,label:'Canal salvo '+value.split('/')[1]}))];
+  el('settings-channels').replaceChildren(...list.map(({value,label})=>{
+    const line=node('label'), input=node('input');
+    input.type='checkbox';
+    input.name='channel';
+    input.value=value;
+    input.checked=selected.includes(value);
+    line.append(input,' '+label);
+    return line;
+  }));
+}
+async function loadTaverns(selected) {
+  const info=el('settings-taverns-info');
+  tavernsChoices([],selected);
+  info.textContent='Consultando canais da Tav.gg…';
+  try {
+    const {configured,channels}=await podcastRequest('taverns');
+    if (!settingsModal.open) return;
+    tavernsChoices(channels,selected);
+    info.textContent=!configured?'Salve o token do bot em Conectores → Taverns para escolher os canais.':
+      channels.length?'Escolha onde o episódio será anunciado.':'O bot ainda não está em nenhuma taverna.';
+  } catch (error) { info.textContent=error.message; }
+}
+async function showFeeds(start) {
+  clearTimeout(feedTimer);
+  const button=el('settings-rebuild'), info=el('settings-feeds-info');
+  button.disabled=true;
+  try {
+    const state=await podcastRequest('feeds',start&&{});
+    button.disabled=!!state.running;
+    if (state.running) {
+      info.textContent='Reconstruindo feeds: '+state.done+' de '+state.total+'. Pode fechar esta janela.';
+      if (settingsModal.open) feedTimer=setTimeout(showFeeds,3000);
+    } else info.textContent=state.total===undefined?'':state.failed.length?'Não foi possível reconstruir: '+state.failed.join(', ')+'.':
+      'Feeds conferidos: '+state.total+'. Atualizados: '+state.changed+'.';
+  } catch (error) { info.textContent=error.message;button.disabled=false; }
+}
+el('settings').onclick=async()=>{
+  el('settings-error').textContent='';
+  el('settings-save').disabled=true;
+  el('settings-fields').disabled=true;
+  settingsModal.showModal();
+  try {
+    const data=await podcastRequest('settings');
+    settingsRevision=data.revision;
+    fillSettings(data);
+    el('settings-save').disabled=el('settings-fields').disabled=false;
+    void loadTaverns(data.settings.taverns.channels);
+    void showFeeds();
+  } catch (error) { el('settings-error').textContent=error.message; }
+};
+el('settings-rebuild').onclick=()=>{
+  if (confirm('Reconstruir os feeds de todas as campanhas ativas a partir dos arquivos publicados?')) void showFeeds(true);
+};
+el('settings-close').onclick=()=>settingsModal.close();
+settingsModal.onclose=()=>clearTimeout(feedTimer);
+settingsModal.oncancel=e=>{ if (savingSettings) e.preventDefault(); };
+settingsForm.onsubmit=async e=>{
+  e.preventDefault();
+  if (savingSettings) return;
+  savingSettings=true;
+  el('settings-error').textContent='';
+  el('settings-save').disabled=el('settings-close').disabled=true;
+  const read=(group,value)=>Object.fromEntries(Object.keys(settingsData[group]).map(key=>[key,value(settingsField(group+'.'+key))]));
+  const settings={
+    outputs:read('outputs',f=>f.checked),
+    publication:read('publication',f=>f.value),
+    audio:read('audio',f=>f.type==='checkbox'?f.checked:f.valueAsNumber),
+    storage:read('storage',f=>f.value),
+    minimumSeconds:Math.round(settingsField('minimum').valueAsNumber*60),
+    taverns:{notify:settingsField('taverns.notify').checked,
+      channels:[...el('settings-channels').querySelectorAll('input:checked')].map(i=>i.value)},
+  };
+  try {
+    await podcastRequest('settings',{settings,revision:settingsRevision});
+    settingsModal.close();
+    notice('Configurações salvas. Valem a partir do próximo processamento.');
+  } catch (error) { el('settings-error').textContent=error.message; }
+  finally {
+    savingSettings=false;
+    el('settings-save').disabled=el('settings-close').disabled=false;
+  }
+};
+
 const sessionModal=el('session');
 const typedName=el('session-typed');
 const submitSession=el('session-submit');
@@ -800,7 +929,7 @@ el('session-form').onsubmit=async event=>{
 async function showSteps(row) {
   const names=['Obter ZIP','Extrair e identificar','Mixar áudio','Editar e compilar','Transcrever',
     'Legendas e roteiro','Resumo e sugestões','Votação do nome','Nome e metadados','Envio ao R2',
-    'RSS e transcrições','Confirmar publicação','Anúncio no Discord'];
+    'RSS e transcrições','Confirmar publicação','Anúncio'];
   const modal=node('dialog'), title=node('h3',sessionName(row)), list=node('ol');
   const status=node('p'), retry=node('button','','start-session'), close=node('button','Fechar');
   status.setAttribute('role','status');
@@ -843,8 +972,8 @@ async function showSteps(row) {
       retry.hidden=!data.kind;
       retry.textContent='Retomar · '+names[data.current];
       retry.onclick=async()=>{
-        const warning=data.kind==='publish'?'A votação e o áudio serão preservados. A publicação poderá atualizar o RSS e anunciar no Discord.':
-          data.kind==='announcement'?'Confira se a mensagem já chegou ao Discord antes de reenviar.':
+        const warning=data.kind==='publish'?'A votação e o áudio serão preservados. A publicação poderá atualizar o RSS e anunciar o episódio.':
+          data.kind==='announcement'?'Confira se a mensagem já chegou ao Discord e à Tav.gg antes de reenviar.':
           'Os arquivos válidos serão reaproveitados. O Gemini pode gerar custos.';
         if (sending || !confirm('Retomar em '+names[data.current]+'? '+warning)) return;
         sending=true;retry.disabled=true;clearTimeout(timer);

@@ -123,7 +123,7 @@ function publicationFields(meta) {
   if (publication?.status === 'published') {
     const fields = [];
     if (publication.announced === false) fields.push({ name: 'Anúncio',
-      value: 'Sessão publicada, mas não foi possível enviar o anúncio no canal.' });
+      value: 'Sessão publicada, mas não foi possível enviar o anúncio a todos os canais.' });
     if (publication.announced === null) fields.push({ name: 'Anúncio', value: 'Envio do anúncio no canal não confirmado.' });
     const links = Object.entries(publication.links || {}).flatMap(([label, value]) => {
       try {
