@@ -86,6 +86,8 @@ test('separates, learns the voices, writes the files and publishes only when ask
   assert.equal(row.status,'No acervo');
   assert.equal(row.voices.state,'published');
   assert.deepEqual(h.events,[stem+'.mp3']);
+  // O áudio da conferência não fica guardado depois da publicação.
+  assert.deepEqual((await sessions.detail(account,id)).speakers[0].clips,[{start:1,end:3,text:'Boa noite'}]);
   // Corrigir um nome troca a voz aprendida nesta sessão.
   await sessions.change(account,{action:'names',id,names:['Caio','Dota',null]});
   assert.deepEqual((await knownVoices(h.pool,1)).map(p=>p.name),['Caio','Dota']);

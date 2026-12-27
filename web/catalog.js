@@ -980,12 +980,16 @@ function voiceLine(speaker,index,data) {
   const box=node('fieldset','','voice-line');
   box.append(node('legend','Voz '+(index+1)+' · '+spoken(speaker.seconds)+' de fala'));
   for (const clip of speaker.clips) {
-    const line=node('div','','voice-clip'), audio=node('audio');
-    audio.controls=true;
-    audio.preload='none';
-    audio.src='data:audio/mpeg;base64,'+clip.audio;
-    audio.setAttribute('aria-label','Trecho da voz '+(index+1)+' em '+elapsed(clip.start));
-    line.append(audio,node('small',elapsed(clip.start)+' · '+clip.text));
+    const line=node('div','','voice-clip');
+    if (clip.audio) {
+      const audio=node('audio');
+      audio.controls=true;
+      audio.preload='none';
+      audio.src='data:audio/mpeg;base64,'+clip.audio;
+      audio.setAttribute('aria-label','Trecho da voz '+(index+1)+' em '+elapsed(clip.start));
+      line.append(audio);
+    }
+    line.append(node('small',elapsed(clip.start)+' · '+clip.text));
     box.append(line);
   }
   const select=node('select'), input=node('input');

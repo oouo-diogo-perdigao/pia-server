@@ -23,7 +23,15 @@ export async function migrateLegacy(db) {
       name text NOT NULL, audio text NOT NULL, vector jsonb NOT NULL, seconds real NOT NULL,
       PRIMARY KEY(account_id,name,audio)
     );`);
+  await dropClips(db);
 }
+
+// Os trechos de áudio só servem para a conferência. Saem quando a sessão é publicada ou fica 30 dias parada.
+export const dropClips = db => db.query(`UPDATE pia_server.legacy_sessions SET speakers=(
+    SELECT jsonb_agg(jsonb_set(s,'{clips}',(SELECT coalesce(jsonb_agg(c-'audio' ORDER BY n),'[]')
+      FROM jsonb_array_elements(s->'clips') WITH ORDINALITY AS x(c,n))) ORDER BY i)
+    FROM jsonb_array_elements(speakers) WITH ORDINALITY AS y(s,i))
+  WHERE jsonb_array_length(speakers)>0 AND (state='published' OR updated_at<now()-interval '30 days')`);
 
 const working = ['separating','composing','releasing'];
 const labels = {separating:'Separando falas',review:'Conferir vozes',composing:'Gerando arquivos',ready:'Revisar arquivos',
@@ -245,6 +253,7 @@ export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaig
       } else {
         await ask('release',{draft:job.draft.draft});
         await save("state='published',step=NULL,percent=NULL,attempts=0");
+        await dropClips(pool);
         await pool.query('UPDATE pia_server.session_sources SET synced_at=NULL WHERE account_id=$1',[account.id]);
         await published(account,job.audio);
       }
