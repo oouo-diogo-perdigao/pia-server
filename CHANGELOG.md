@@ -14,6 +14,7 @@
 - Os links de RSS e transcrições por campanha não aparecem mais repetidos.
 - Gerenciar campanhas permite criar uma campanha e trocar a capa.
 - Mudar o nome, o número ou a campanha de um episódio atualiza também a transcrição, o resumo, os dados do MP3 e o feed. Ao trocar de campanha, os personagens passam a ser os da campanha nova. Os endereços dos arquivos não mudam.
+- O título do episódio no RSS começa em SxxExx, sem o nome da campanha.
 
 ### 0009 — Changelog e guias de uso no site da PIA Server
 
