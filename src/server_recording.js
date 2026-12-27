@@ -374,6 +374,13 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
     return completion;
   }
 
+  // Outros trabalhos do serviço de áudio esperam a preparação e a publicação em curso, e as duas esperam por eles.
+  function exclusive(task) {
+    const completion = Promise.all([preparing, publishing]).then(task);
+    preparing = publishing = completion.catch(() => {});
+    return completion;
+  }
+
   async function retryAnnouncement(account,{dir,meta}) {
     if (meta.publication?.status!=='published' || meta.publication.announced!==false ||
         !hasPendingAnnouncement(meta)) throw new Error('Não há anúncio pendente.');
@@ -385,5 +392,5 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
       throw new Error((error.services || ['Discord']).join(' e ')+' não confirmou o anúncio. Confira canal e permissões.');
     }
   }
-  return { run, retryAnnouncement, cleanup, running:dir=>jobs.has(dir) };
+  return { run, exclusive, retryAnnouncement, cleanup, running:dir=>jobs.has(dir) };
 }

@@ -62,7 +62,8 @@ export function createFeedRebuilder({ pool, resolveConfig, publishing, worker, r
 
   return {
     status: id => jobs.get(String(id)) || null,
-    async start(account) {
+    // Sem folder, refaz todas as campanhas ativas.
+    async start(account, folder) {
       const id = String(account.id);
       if (jobs.get(id)?.running) throw new Error('Os feeds já estão sendo reconstruídos.');
       if (publishing(account)) throw new Error('Há um episódio sendo publicado. Aguarde e tente novamente.');
@@ -73,7 +74,7 @@ export function createFeedRebuilder({ pool, resolveConfig, publishing, worker, r
         const result = await resolveConfig(account);
         if (result.missing.length) throw new Error('Falta configurar: ' + result.missing.join(', ') + '.');
         config = result.value.config;
-        tables = Object.values(config.campaign_details);
+        tables = Object.values(config.campaign_details).filter(t => !folder || t.rss_key === folder + '/rss.xml');
         job.total = tables.length;
       } catch (error) {
         jobs.delete(id);
