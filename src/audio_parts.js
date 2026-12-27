@@ -10,6 +10,8 @@ import {recordingAccess,uploadRecording} from './drive.js';
 import {recordings,findRecording,patchRecording} from './queue.js';
 import {prepareServerArchive,exclusive} from './session_actions.js';
 
+import {consumeUpload,startUpload} from './craig_upload.js';
+
 const jobs=new Map();
 const script=fileURLToPath(new URL('./audio_parts.py',import.meta.url));
 async function audio(...args) {
@@ -61,7 +63,7 @@ async function register(a,m) {
   await mkdir(dir,{recursive:true});
   save(join(dir,'recording.json'),m);
 }
-async function scan(db,a,job) {
+async function recordingFolders(db,a) {
   const {rows}=await db.query('SELECT l.guild_id,l.bot_slot,l.bot_account_id,l.rules,b.recording_folder_id,b.recording_drive_account FROM pia_server.discord_guild_links l LEFT JOIN pia_server.discord_bots b ON b.account_id=l.bot_account_id AND b.slot=l.bot_slot WHERE l.account_id=$1',[a.id]);
   const folders=new Map();
   for(const r of rows){
@@ -74,6 +76,41 @@ async function scan(db,a,job) {
     folders.get(key).links.push(r);
   }
   if(!folders.size)throw Error('Configure uma pasta de gravações e um canal do Discord.');
+  return folders;
+}
+export function craigRecording(info,file,{folderId,driveAccount,links},id=randomUUID()) {
+  const match=links.find(r=>r.guild_id===info.guildId && r.rules?.some(rule=>rule.channelId===info.channelId));
+  const rule=match?.rules.find(rule=>rule.channelId===info.channelId);
+  if(!rule?.noticeChannelId)return null;
+  const ctx={...(file.driveId?{driveId:file.driveId}:{}),folderId,driveAccount,botAccountId:match.bot_account_id,botSlot:match.bot_slot,
+    channelId:info.channelId,guildId:info.guildId,noticeChannelId:rule.noticeChannelId};
+  const users=Object.fromEntries(Object.entries(info.tracks).map(([uid,t])=>[uid,t.username]));
+  return {...base(id,ctx,info.startedAt,Math.round(info.samples/48),users),name:file.name,craig:true,checksum:file.checksum};
+}
+export function sameRecording(info,checksum,metas) {
+  return metas.find(m=>!m.zipDeletedAt&&!m.zipTrashedAt&&(m.checksum===checksum||
+    m.craig&&m.guildId===info.guildId&&m.channelId===info.channelId&&Date.parse(m.startedAt)===Date.parse(info.startedAt)));
+}
+async function importUpload(db,a,data,job) {
+  return consumeUpload(a.id,data.id,async({path,name,checksum})=>{
+    job.message='Conferindo '+name;
+    const info=await audio(path);
+    if(info.source!=='Craig')throw Error('Este ZIP não é uma gravação do Craig.');
+    if(sameRecording(info,checksum,recordings(a).map(({meta})=>meta)))throw Error('Esta gravação já está na PIA.');
+    let m;
+    for(const folder of (await recordingFolders(db,a)).values()){
+      m=craigRecording(info,{name,checksum},folder);
+      if(m)break;
+    }
+    if(!m)throw Error('O canal desta gravação não tem regra de gravação com canal de aviso. Configure em Conectores / Discord e envie de novo.');
+    job.message='Salvando '+name+' no Drive';
+    await uploadRecording(a,path,m,()=>{});
+    await register(a,m);
+    return name+' foi adicionado. Para gerar o episódio, use Processar no servidor.';
+  });
+}
+async function scan(db,a,job) {
+  const folders=await recordingFolders(db,a);
   const existing=new Map(recordings(a).map(({meta})=>[meta.driveId,meta]));
   let added=0,updated=0;
   const errors=[];
@@ -105,12 +142,8 @@ async function scan(db,a,job) {
           const source={driveId:f.id,folderId,driveAccount};
           const info=await temporary(async tmp=>audio(await download(a,source,tmp,0)));
           if(info.source!=='Craig')continue;
-          const match=links.find(r=>r.guild_id===info.guildId && r.rules?.some(rule=>rule.channelId===info.channelId));
-          const rule=match?.rules.find(rule=>rule.channelId===info.channelId);
-          if(!rule?.noticeChannelId)throw Error('Canal sem regra de gravação ou aviso nesta pasta.');
-          const ctx={...source,botAccountId:match.bot_account_id,botSlot:match.bot_slot,channelId:info.channelId,guildId:info.guildId,noticeChannelId:rule.noticeChannelId};
-          const users=Object.fromEntries(Object.entries(info.tracks).map(([id,t])=>[id,t.username]));
-          const m={...base(randomUUID(),ctx,info.startedAt,Math.round(info.samples/48),users),name:f.name,craig:true,checksum:f.md5Checksum};
+          const m=craigRecording(info,{driveId:f.id,name:f.name,checksum:f.md5Checksum},{folderId,driveAccount,links});
+          if(!m)throw Error('Canal sem regra de gravação ou aviso nesta pasta.');
           await register(a,m);existing.set(f.id,m);added++;
         }catch(e){errors.push(f.name+' — '+safe(e));}
       }
@@ -172,12 +205,13 @@ export async function partsRequest(db,a,data,refresh) {
     patchRecording(item.dir,{sessionTitle:label(data.title)});
     await refresh();return {ok:true};
   });
-  if(!['scan','merge'].includes(data.action))throw Error('Ação inválida.');
+  if(data.action==='upload')return startUpload(a.id,data);
+  if(!['scan','merge','import'].includes(data.action))throw Error('Ação inválida.');
   const next={running:true,message:'Iniciando…'};
   jobs.set(a.id,next);
   void (async()=>{
     try {
-      next.message=data.action==='scan'?await scan(db,a,next):await merge(a,data,next);
+      next.message=await (data.action==='scan'?scan(db,a,next):data.action==='import'?importUpload(db,a,data,next):merge(a,data,next));
       await refresh();
     } catch(e){next.message=safe(e);next.failed=true;}
     finally{next.running=false;}

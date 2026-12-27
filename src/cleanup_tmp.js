@@ -29,6 +29,8 @@ export async function cleanupOrphanTemp({ tmpDir = tmpdir(), dataDir = root, log
       if (entry.isDirectory() && TEMP_PREFIXES.some((prefix) => entry.name.startsWith(prefix))) await remove(join(tmpDir, entry.name), 'media', true);
     for (const account of await list(dataDir)) {
       if (!account.isDirectory()) continue;
+      // Envios e junções interrompidos (src/craig_upload.js e src/audio_parts.js).
+      if (/^\.(?:upload|parts)-/.test(account.name)) { await remove(join(dataDir, account.name), 'media', true); continue; }
       for (const recording of await list(join(dataDir, account.name))) {
         if (!recording.isDirectory() || !UUID.test(recording.name)) continue;
         const dir = join(dataDir, account.name, recording.name);
