@@ -128,7 +128,7 @@ export async function campaignData(db,id,sessions) {
   const byAudio=new Map(moves.map(m=>[m.audio,m]));
   const byKey=new Map(campaigns.map(c=>[c.rss_key,c]));
   const {rows:made}=await db.query(`SELECT c.rss_key,s.public_url FROM pia_server.campaigns c
-    JOIN pia_server.session_sources s USING(account_id) WHERE account_id=$1 AND c.page IS NOT NULL`,[id]);
+    JOIN pia_server.session_sources s USING(account_id) WHERE account_id=$1 AND c.page<>''`,[id]);
   const bases=new Map(made.map(m=>[m.rss_key,m.public_url]));
   for (const c of campaigns) {
     const folder=c.rss_key.split('/')[1];
@@ -296,7 +296,7 @@ export async function reconcileCampaigns(pool,resolveConfig,pages) {
       OR EXISTS(SELECT 1 FROM pia_server.session_catalog c WHERE c.account_id=a.id AND c.source='recording'
         AND (c.details->>'publishedAt')::timestamptz>s.rss_checked))
       AND (EXISTS(SELECT 1 FROM pia_server.episode_moves WHERE account_id=a.id) OR
-           EXISTS(SELECT 1 FROM pia_server.campaigns WHERE account_id=a.id AND (edited OR (page IS NULL AND NOT closed))))`);
+           EXISTS(SELECT 1 FROM pia_server.campaigns WHERE account_id=a.id AND (edited OR page='' OR (page IS NULL AND NOT closed))))`);
   for (const account of rows) {
     try { await syncCampaigns(pool,account,resolveConfig,pages); }
     catch {
