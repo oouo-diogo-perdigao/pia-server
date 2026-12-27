@@ -1,8 +1,9 @@
 """Controlled RSS operations on the enrolled bucket. No media objects are written."""
+import base64
 import json
 import re
 import sys
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from xml.dom import minidom
 
 ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
@@ -138,6 +139,24 @@ class Bucket:
             self.cache[key] = [ch, obj, ch.ownerDocument.toxml(encoding="utf-8")]
         return self.cache[key][0]
 
+    def exists(self, key):
+        if key in self.cache:
+            return True
+        from botocore.exceptions import ClientError
+        try:
+            self.client.head_object(Bucket=self.name, Key=key)
+            return True
+        except ClientError as exc:
+            if exc.response["ResponseMetadata"]["HTTPStatusCode"] == 404:
+                return False
+            raise
+
+    def copy(self, source, target):
+        self.client.copy_object(Bucket=self.name, Key=target, CopySource={"Bucket": self.name, "Key": source})
+
+    def write(self, key, data, content_type):
+        self.client.put_object(Bucket=self.name, Key=key, Body=data, ContentType=content_type, CacheControl="public, max-age=300")
+
     def save(self, key):
         ch, obj, before = self.cache[key]
         data = ch.ownerDocument.toxml(encoding="utf-8")
@@ -150,7 +169,23 @@ class Bucket:
         self.cache[key][2] = data
 
 
+def save_cover(bucket, key, data):
+    """Replace cover.jpg in the campaign folder and keep the previous image as cover-anterior.jpg."""
+    if not FEED.fullmatch(key) or key.split("/")[1] in (".", ".."):
+        raise ValueError("key")
+    if not data.startswith(b"\xff\xd8\xff") or len(data) > 5_000_000:
+        raise ValueError("image")
+    folder = key.rsplit("/", 1)[0]
+    target = folder + "/cover.jpg"
+    if bucket.exists(target):
+        bucket.copy(target, folder + "/cover-anterior.jpg")
+    bucket.write(target, data, "image/jpeg")
+    return bucket.public_url.rstrip("/") + "/" + quote(target)
+
+
 def execute(bucket, job):
+    if job["action"] == "cover":
+        return {"cover": save_cover(bucket, job["key"], base64.b64decode(job["image"], validate=True))}
     if job["action"] in ("preview", "remove"):
         from session_removal import plan
         return plan(bucket, job, bucket.public_url)
@@ -167,6 +202,9 @@ def execute(bucket, job):
         raise ValueError("action")
     for details in job["edits"]:
         key = details["rss_key"]
+        # A new campaign has no feed until the first episode. The publisher uses the saved details.
+        if not bucket.exists(key):
+            continue
         edit(bucket.read(key), details)
         bucket.save(key)
     for move in job["moves"]:

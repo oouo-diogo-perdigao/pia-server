@@ -59,8 +59,12 @@
     <div class="processed-sessions-header">
       <h2 id="catalog-title">Catálogo de sessões</h2>
       <div><button type="button" id="catalog-edit" disabled>Gerenciar campanhas</button>
+      <button type="button" id="catalog-people">Jogadores e nicks</button>
+      <button type="button" id="catalog-settings">Configurações</button>
       <button type="button" id="catalog-update">Atualizar catálogo</button>
       <button type="button" id="catalog-scan">Buscar ZIPs do Craig</button>
+      <button type="button" id="catalog-upload">Enviar ZIP do Craig</button>
+      <input type="file" id="catalog-upload-file" accept=".zip,application/zip" aria-label="ZIP do Craig" hidden>
       <button type="button" id="catalog-join" disabled>Unir gravações (0)</button></div><p role="status" id="catalog-parts-status" hidden></p>
 
     </div>
@@ -88,7 +92,7 @@
     <dialog id="catalog-editor" class="campaign-modal" aria-labelledby="catalog-edit-heading">
       <form id="catalog-edit-form">
         <h3 id="catalog-edit-heading">Gerenciar campanhas</h3>
-        <label>Campanha<select id="catalog-choice" required></select></label>
+        <label>Campanha<select id="catalog-choice"></select></label>
         <div class="campaign-fields">
           <label>Nome no catálogo<input id="catalog-name" required maxlength="250"></label>
           <label>Título do podcast<input id="catalog-title-input" required maxlength="300"></label>
@@ -101,6 +105,12 @@
           <label><input type="checkbox" id="catalog-ended"> Campanha finalizada</label>
           <label><input type="checkbox" id="catalog-explicit"> Conteúdo explícito</label>
         </div>
+        <fieldset><legend>Capa</legend>
+          <div class="cover-line"><canvas id="catalog-cover-preview" width="140" height="140" role="img" aria-label="Prévia da nova capa" hidden></canvas>
+          <div><button type="button" id="catalog-cover-pick">Escolher imagem</button>
+          <input type="file" id="catalog-cover-file" accept="image/jpeg,image/png,image/webp" aria-label="Imagem da capa" hidden>
+          <p id="catalog-cover-info" role="status"></p></div></div>
+        </fieldset>
         <fieldset><legend>Jogadores e personagens</legend>
           <div id="catalog-players"></div>
           <button type="button" id="catalog-add-player">Adicionar jogador</button>
@@ -109,6 +119,70 @@
         <p id="catalog-edit-error" role="alert"></p>
         <div class="campaign-actions"><button type="button" id="catalog-edit-close">Cancelar</button>
           <button type="submit" id="catalog-edit-save">Salvar campanha</button></div>
+      </form>
+    </dialog>
+    <dialog id="catalog-people-dialog" class="campaign-modal people-modal" aria-labelledby="catalog-people-heading">
+      <form id="catalog-people-form">
+        <h3 id="catalog-people-heading">Jogadores e nicks</h3>
+        <p>Use em Nome o mesmo nome que está na campanha. Se a pessoa grava com mais de um usuário do Discord, separe por vírgula. O ID é opcional e serve para mencionar a pessoa quando o episódio sai.</p>
+        <p id="catalog-people-missing" role="status" hidden></p>
+        <div id="catalog-people-list"></div>
+        <datalist id="catalog-people-names"></datalist>
+        <button type="button" id="catalog-people-add">Adicionar jogador</button>
+        <p id="catalog-people-error" role="alert"></p>
+        <div class="campaign-actions"><button type="button" id="catalog-people-close">Cancelar</button>
+          <button type="submit" id="catalog-people-save" disabled>Salvar jogadores</button></div>
+      </form>
+    </dialog>
+    <dialog id="catalog-settings-dialog" class="campaign-modal settings-modal" aria-labelledby="catalog-settings-heading">
+      <form id="catalog-settings-form">
+        <h3 id="catalog-settings-heading">Configurações do podcast</h3>
+        <fieldset id="catalog-settings-fields" class="settings-fields" disabled>
+        <fieldset><legend>Arquivos publicados</legend>
+          <p>O MP3 é sempre publicado. A página de transcrições usa o TXT.</p>
+          <div class="campaign-flags">
+            <label><input type="checkbox" name="outputs.txt"> TXT</label>
+            <label><input type="checkbox" name="outputs.srt"> SRT</label>
+            <label><input type="checkbox" name="outputs.vtt"> VTT</label>
+            <label><input type="checkbox" name="outputs.resumo.json"> Resumo (JSON)</label>
+          </div>
+          <label>Duração mínima da sessão (minutos)<input type="number" name="minimum" min="0" max="1440" step="any" required></label>
+        </fieldset>
+        <fieldset><legend>Dados do feed</legend>
+          <div class="campaign-fields">
+            <label>Marca<input name="publication.brand" required maxlength="120"></label>
+            <label>Site<input type="url" name="publication.website" maxlength="2000"></label>
+            <label>Direitos autorais<input name="publication.copyright" maxlength="300"></label>
+            <label>Gênero<input name="publication.genre" maxlength="120"></label>
+            <label>Idioma<input name="publication.language" required maxlength="5" placeholder="pt-BR"></label>
+            <label>E-mail público no feed (opcional)<input type="email" name="publication.ownerEmail" maxlength="254"></label>
+          </div>
+          <label>Comentário dos arquivos de áudio<input name="publication.comment" maxlength="1000"></label>
+        </fieldset>
+        <fieldset><legend>Armazenamento</legend>
+          <div class="campaign-fields">
+            <label>Conta<select name="storage.account" required></select></label>
+            <label>Bucket (em branco usa o da conta)<input name="storage.bucket" maxlength="200" spellcheck="false"></label>
+          </div>
+        </fieldset>
+        <fieldset><legend>Anúncio na Tav.gg</legend>
+          <label class="settings-check"><input type="checkbox" name="taverns.notify"> Anunciar episódios na Tav.gg</label>
+          <p id="catalog-settings-taverns-info" role="status"></p>
+          <div id="catalog-settings-channels" class="campaign-flags"></div>
+        </fieldset>
+        <details><summary>Tratamento de áudio</summary>
+          <label class="settings-check"><input type="checkbox" name="audio.remove_silence"> Remover silêncios</label>
+          <div id="catalog-settings-audio" class="campaign-fields"></div>
+        </details>
+        <fieldset><legend>Feeds</legend>
+          <p>Refaz o RSS e a página de transcrições das campanhas ativas com o que está publicado. Use depois de mudar os dados do feed.</p>
+          <button type="button" id="catalog-settings-rebuild">Reconstruir feeds</button>
+          <p id="catalog-settings-feeds-info" role="status"></p>
+        </fieldset>
+        </fieldset>
+        <p id="catalog-settings-error" role="alert"></p>
+        <div class="campaign-actions"><button type="button" id="catalog-settings-close">Cancelar</button>
+          <button type="submit" id="catalog-settings-save" disabled>Salvar configurações</button></div>
       </form>
     </dialog>
     <dialog id="catalog-mover" class="campaign-modal" aria-labelledby="catalog-move-heading">

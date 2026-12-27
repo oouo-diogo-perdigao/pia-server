@@ -58,7 +58,8 @@ const problems={
   tls:'Falha ao validar o certificado do serviço de áudio. Confira o certificado e o hostname.',
   protocol:'A resposta do serviço de áudio estava incompleta ou fora do formato esperado.',
   unconfirmed:'O worker não confirmou a publicação. Confira o RSS antes de reenviar.',
-  announcement:'O episódio foi publicado, mas o anúncio no Discord falhou. Confira canal e permissões. Não republique o episódio.'
+  announcement:'O episódio foi publicado, mas o anúncio no Discord falhou. Confira canal e permissões. Não republique o episódio.',
+  tavernsAnnouncement:'O episódio foi publicado, mas o anúncio na Tav.gg falhou. Confira o bot em Conectores e os canais escolhidos. Não republique o episódio.'
 };
 
 export function describe(error,stage,at) {

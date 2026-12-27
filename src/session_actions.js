@@ -4,7 +4,7 @@ import {pipeline} from 'node:stream/promises';
 import {join,basename} from 'node:path';
 import {recordingAccess} from './drive.js';
 import {findRecording,patchRecording,prepareRecording} from './queue.js';
-import {isServerRecording} from './server_recording.js';
+import {hasPendingAnnouncement,isServerRecording} from './server_recording.js';
 
 const busy=new Set();
 export async function exclusive(account,id,fn) {
@@ -22,7 +22,7 @@ export function canStart(account,m) {
 
 export function resumeKind(account,m) {
   if (!account.pro || !account.server_processing || m.removing) return null;
-  if (m.publication?.status==='published' && m.publication.announced===false && m.pendingAnnouncement?.parts?.length) return 'announcement';
+  if (m.publication?.status==='published' && m.publication.announced===false && hasPendingAnnouncement(m)) return 'announcement';
   if (m.publication?.status==='failed' && m.poll?.status==='closed' && m.poll.winner?.label &&
       m.processing?.artifactId && m.processing.statePath) return 'publish';
   if (m.processing?.status==='failed' && canStart(account,m)) return 'prepare';

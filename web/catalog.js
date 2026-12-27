@@ -306,7 +306,7 @@ el('closed').onchange=()=>{
 function refresh() {
   for(const id of chosen)if(!allSessions.some(r=>r.recordingId===id&&r.joinable))chosen.delete(id);
   selectionCount();
-  el('edit').disabled=!campaignList.length;
+  el('edit').disabled=!source;
   sessions=allSessions.filter(row=>el('closed').checked || !row.closed);
   options('status',distinct(sessions.map(r=>r.status)));
   options('season',distinct(sessions.map(season)));
@@ -456,25 +456,78 @@ function playerLine(player='',character='') {
   el('players').append(row);
 }
 
+const blankCampaign={name:'',title:'',description:'',link:'',author:'',narrator:'',closed:false,explicit:false,players:{'':''}};
+const coverHint='Imagem quadrada, de preferência com 1400 a 3000 pixels. Outras proporções são cortadas no centro.';
+let coverBlob;
+function resetCover() {
+  coverBlob=undefined;
+  el('cover-preview').hidden=true;
+  el('cover-info').textContent=(editing.cover?'A capa atual será mantida. ':'Esta campanha ainda não tem capa. ')+coverHint;
+}
+async function readCover(file) {
+  let bitmap;
+  try { bitmap=await createImageBitmap(file); } catch { throw new Error('Não foi possível ler essa imagem. Use JPG, PNG ou WebP.'); }
+  const side=Math.min(bitmap.width,bitmap.height);
+  if (side<300) throw new Error('A imagem é pequena demais. Use pelo menos 300 × 300 pixels.');
+  const draw=(canvas,size)=>{
+    canvas.width=canvas.height=size;
+    const context=canvas.getContext('2d');
+    context.fillStyle='#fff';
+    context.fillRect(0,0,size,size);
+    context.drawImage(bitmap,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side,0,0,size,size);
+  };
+  const canvas=node('canvas');
+  draw(canvas,Math.min(3000,Math.max(1400,side)));
+  for (const quality of [.9,.8,.65]) {
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
+    if (blob && blob.size<=5000000) {
+      draw(el('cover-preview'),140);
+      return blob;
+    }
+  }
+  throw new Error('A imagem ficou grande demais. Escolha outra.');
+}
+async function sendCover(key) {
+  const response=await fetch('/api/campaigns/cover?key='+encodeURIComponent(key),
+    {method:'POST',headers:{'Content-Type':'image/jpeg'},body:coverBlob});
+  const data=await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error('A campanha foi salva, mas a capa não. '+(data.error||'Tente enviar a imagem de novo.'));
+}
 function fillEditor() {
-  editing=campaignList.find(c=>c.rss_key===choice.value);
+  editing=campaignList.find(c=>c.rss_key===choice.value) || blankCampaign;
   for (const key of ['name','title','description','link','author','narrator'])
     el(key==='title'?'title-input':key).value=editing[key];
   el('ended').checked=editing.closed;
   el('explicit').checked=editing.explicit;
   el('players').replaceChildren();
   for (const [name,character] of Object.entries(editing.players)) playerLine(name,character);
+  el('edit-save').textContent=editing===blankCampaign?'Criar campanha':'Salvar campanha';
+  resetCover();
   el('edit-error').textContent='';
 }
 
 el('edit').onclick=()=>{
   campaignOptions(choice,campaignList);
+  choice.prepend(new Option('+ Nova campanha',''));
   const current=campaignList.find(c=>'campaign:'+c.name===tab);
-  choice.value=(current || campaignList[0]).rss_key;
+  choice.value=(current || campaignList[0])?.rss_key || '';
   fillEditor();
   editor.showModal();
 };
 choice.onchange=fillEditor;
+el('cover-pick').onclick=()=>el('cover-file').click();
+el('cover-file').onchange=async()=>{
+  const file=el('cover-file').files[0], campaign=editing;
+  el('cover-file').value='';
+  if (!file) return;
+  try {
+    const blob=await readCover(file);
+    if (campaign!==editing) return;
+    coverBlob=blob;
+    el('cover-preview').hidden=false;
+    el('cover-info').textContent='A nova capa será enviada ao salvar.';
+  } catch (error) { el('cover-info').textContent=error.message; }
+};
 el('add-player').onclick=()=>playerLine();
 
 function occupied(target,seasonNumber) {
@@ -532,16 +585,32 @@ async function submitChange(kind,body) {
     const response=await fetch('/api/campaigns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const data=await response.json();
     if (!response.ok) throw new Error(data.error || 'Falha ao salvar.');
+    if (kind==='edit' && coverBlob) {
+      try { await sendCover(data.key || body.key); }
+      catch (e) {
+        // A campanha já mudou no servidor. Recarrega a revisão para permitir outra tentativa.
+        version=undefined;
+        await load();
+        const kept=coverBlob;
+        campaignOptions(choice,campaignList);
+        choice.prepend(new Option('+ Nova campanha',''));
+        choice.value=data.key || body.key;
+        fillEditor();
+        coverBlob=kept;
+        el('cover-preview').hidden=false;
+        throw e;
+      }
+    }
     modal.close();
     const target=campaignList.find(c=>c.rss_key===body.target);
     if (target) {
       if (target.closed) el('closed').checked=true;
       tab='campaign:'+target.name;
-    } else if (tab==='campaign:'+editing.name) tab='campaign:'+body.name;
+    } else if (kind==='edit' && (body.action==='create' || tab==='campaign:'+editing.name)) tab='campaign:'+body.name;
     for (const field of ['search','season','material','status']) el(field).value='';
     page=0;
     version=undefined;
-    notice(data.pending?'Alteração salva. Atualizando os feeds…':'Campanha salva.',data.pending);
+    notice(data.pending?'Alteração salva. Atualizando os feeds…':body.action==='create'?'Campanha criada. O RSS nasce com o primeiro episódio.':'Campanha salva.',data.pending);
     await load();
   } catch (e) { error.textContent=e.message; }
   finally {
@@ -561,7 +630,8 @@ el('edit-form').onsubmit=e=>{
     return;
   }
   const fields=Object.fromEntries(['name','description','link','author','narrator'].map(k=>[k,el(k).value]));
-  void submitChange('edit',{...fields,action:'edit',key:editing.rss_key,revision:editing.revision,
+  const target=editing===blankCampaign?{action:'create'}:{action:'edit',key:editing.rss_key,revision:editing.revision};
+  void submitChange('edit',{...fields,...target,
     title:el('title-input').value,closed:el('ended').checked,explicit:el('explicit').checked,players:Object.fromEntries(entries)});
 };
 el('move-form').onsubmit=e=>{
@@ -575,6 +645,208 @@ el('move-form').onsubmit=e=>{
   void submitChange('move',{action:editingEpisode?'episode':'move',key:moving.campaignKey,target,
     title:el('episode-title').value,previousTitle:moving.title,previousCode:moving.code,
     season:s,episode,audio:moving.links.MP3});
+};
+
+const peopleModal=el('people-dialog');
+let peopleRevision, savingPeople=false;
+function personLine({name='',handles=[],discordId=''}={}) {
+  const row=node('div','','player-line person-line');
+  for (const [label,value,limit] of [['Nome',name,120],['Usuários do Discord',handles.join(', '),2400],['ID do Discord',discordId,20]]) {
+    const input=node('input');
+    input.maxLength=limit;
+    input.placeholder=label;
+    input.setAttribute('aria-label',label);
+    input.value=value;
+    if (label==='Nome') {
+      input.required=true;
+      input.setAttribute('list','catalog-people-names');
+    } else input.spellcheck=false;
+    if (label==='ID do Discord') input.inputMode='numeric';
+    row.append(input);
+  }
+  const remove=node('button','Remover');
+  remove.type='button';
+  remove.onclick=()=>row.remove();
+  row.append(remove);
+  el('people-list').append(row);
+}
+async function peopleRequest(options) {
+  const response=await fetch('/api/podcast/people',options);
+  const data=await response.json();
+  if (!response.ok) throw new Error(data.error||'Não foi possível acessar os jogadores.');
+  return data;
+}
+el('people').onclick=async()=>{
+  el('people-list').replaceChildren();
+  el('people-error').textContent='';
+  el('people-missing').hidden=true;
+  el('people-save').disabled=el('people-add').disabled=true;
+  peopleModal.showModal();
+  try {
+    const {people,revision}=await peopleRequest({cache:'no-store'});
+    peopleRevision=revision;
+    el('people-list').replaceChildren();
+    for (const person of people) personLine(person);
+    const active=campaignList.filter(c=>!c.closed);
+    const names=distinct(active.flatMap(c=>[c.narrator,...Object.keys(c.players)]));
+    el('people-names').replaceChildren(...names.map(name=>new Option(name,name)));
+    const known=new Set(people.filter(p=>p.handles.length).map(p=>p.name));
+    const missing=names.filter(name=>!known.has(name));
+    el('people-missing').textContent='Sem usuário do Discord em campanhas ativas: '+missing.join(', ')+'.';
+    el('people-missing').hidden=!missing.length;
+    el('people-save').disabled=el('people-add').disabled=false;
+  } catch (error) { el('people-error').textContent=error.message; }
+};
+el('people-add').onclick=()=>personLine();
+el('people-close').onclick=()=>peopleModal.close();
+peopleModal.oncancel=e=>{ if (savingPeople) e.preventDefault(); };
+el('people-form').onsubmit=async e=>{
+  e.preventDefault();
+  if (savingPeople) return;
+  savingPeople=true;
+  el('people-error').textContent='';
+  el('people-save').disabled=el('people-close').disabled=true;
+  const people=[...el('people-list').children].map(row=>({name:row.children[0].value,
+    handles:row.children[1].value.split(',').map(v=>v.trim()).filter(Boolean),discordId:row.children[2].value}));
+  try {
+    await peopleRequest({method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({people,revision:peopleRevision})});
+    peopleModal.close();
+    notice('Jogadores salvos. Valem a partir do próximo processamento.');
+  } catch (error) { el('people-error').textContent=error.message; }
+  finally {
+    savingPeople=false;
+    el('people-save').disabled=el('people-close').disabled=false;
+  }
+};
+
+const settingsModal=el('settings-dialog');
+const settingsForm=el('settings-form');
+const audioFields=[['silence_threshold_db','Limiar de silêncio','dB'],['minimum_silence_seconds','Silêncio mínimo para cortar','s'],
+  ['keep_silence_seconds','Silêncio mantido no corte','s'],['fade_seconds','Fade nos cortes','s'],
+  ['compressor_threshold_db','Compressor, limiar','dB'],['compressor_ratio','Compressor, razão',': 1'],
+  ['compressor_attack_ms','Compressor, ataque','ms'],['compressor_release_ms','Compressor, liberação','ms'],
+  ['loudness_lufs','Volume alvo','LUFS'],['loudness_range','Faixa de volume','LU'],['true_peak_db','Pico máximo','dBTP']];
+for (const [key,label,unit] of audioFields) {
+  const field=node('label',label+' ('+unit+')'), input=node('input');
+  input.name='audio.'+key;
+  input.type='number';
+  input.step='any';
+  input.required=true;
+  // Um campo inválido dentro da seção fechada não receberia foco.
+  input.oninvalid=()=>{ input.closest('details').open=true; };
+  field.append(input);
+  el('settings-audio').append(field);
+}
+let settingsRevision, settingsData, savingSettings=false, feedTimer;
+const settingsField=name=>settingsForm.elements.namedItem(name);
+async function podcastRequest(name,payload) {
+  const response=await fetch('/api/podcast/'+name,payload ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)} : {cache:'no-store'});
+  const data=await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error(data.error||'Não foi possível acessar as configurações.');
+  return data;
+}
+function fillSettings({settings,accounts}) {
+  settingsData=settings;
+  for (const [key,value] of Object.entries(settings.outputs)) settingsField('outputs.'+key).checked=value;
+  for (const [key,value] of Object.entries(settings.publication)) settingsField('publication.'+key).value=value;
+  for (const [key,value] of Object.entries(settings.audio)) {
+    if (key==='remove_silence') settingsField('audio.'+key).checked=value;
+    else settingsField('audio.'+key).value=value;
+  }
+  settingsField('minimum').value=settings.minimumSeconds/60;
+  const account=settingsField('storage.account'), bucket=settingsField('storage.bucket');
+  account.replaceChildren(new Option('Escolha uma conta',''),...accounts.map(a=>new Option(a.name,a.id)));
+  account.value=accounts.some(a=>a.id===settings.storage.account) ? settings.storage.account : '';
+  account.onchange=()=>{ bucket.placeholder=accounts.find(a=>a.id===account.value)?.bucket||''; };
+  account.onchange();
+  bucket.value=settings.storage.bucket;
+  settingsField('taverns.notify').checked=settings.taverns.notify;
+}
+function tavernsChoices(channels,selected) {
+  const known=new Set(channels.map(c=>c.value));
+  const list=[...channels,...selected.filter(value=>!known.has(value)).map(value=>({value,label:'Canal salvo '+value.split('/')[1]}))];
+  el('settings-channels').replaceChildren(...list.map(({value,label})=>{
+    const line=node('label'), input=node('input');
+    input.type='checkbox';
+    input.name='channel';
+    input.value=value;
+    input.checked=selected.includes(value);
+    line.append(input,' '+label);
+    return line;
+  }));
+}
+async function loadTaverns(selected) {
+  const info=el('settings-taverns-info');
+  tavernsChoices([],selected);
+  info.textContent='Consultando canais da Tav.gg…';
+  try {
+    const {configured,channels}=await podcastRequest('taverns');
+    if (!settingsModal.open) return;
+    tavernsChoices(channels,selected);
+    info.textContent=!configured?'Salve o token do bot em Conectores → Taverns para escolher os canais.':
+      channels.length?'Escolha onde o episódio será anunciado.':'O bot ainda não está em nenhuma taverna.';
+  } catch (error) { info.textContent=error.message; }
+}
+async function showFeeds(start) {
+  clearTimeout(feedTimer);
+  const button=el('settings-rebuild'), info=el('settings-feeds-info');
+  button.disabled=true;
+  try {
+    const state=await podcastRequest('feeds',start&&{});
+    button.disabled=!!state.running;
+    if (state.running) {
+      info.textContent='Reconstruindo feeds: '+state.done+' de '+state.total+'. Pode fechar esta janela.';
+      if (settingsModal.open) feedTimer=setTimeout(showFeeds,3000);
+    } else info.textContent=state.total===undefined?'':state.failed.length?'Não foi possível reconstruir: '+state.failed.join(', ')+'.':
+      'Feeds conferidos: '+state.total+'. Atualizados: '+state.changed+'.';
+  } catch (error) { info.textContent=error.message;button.disabled=false; }
+}
+el('settings').onclick=async()=>{
+  el('settings-error').textContent='';
+  el('settings-save').disabled=true;
+  el('settings-fields').disabled=true;
+  settingsModal.showModal();
+  try {
+    const data=await podcastRequest('settings');
+    settingsRevision=data.revision;
+    fillSettings(data);
+    el('settings-save').disabled=el('settings-fields').disabled=false;
+    void loadTaverns(data.settings.taverns.channels);
+    void showFeeds();
+  } catch (error) { el('settings-error').textContent=error.message; }
+};
+el('settings-rebuild').onclick=()=>{
+  if (confirm('Reconstruir os feeds de todas as campanhas ativas a partir dos arquivos publicados?')) void showFeeds(true);
+};
+el('settings-close').onclick=()=>settingsModal.close();
+settingsModal.onclose=()=>clearTimeout(feedTimer);
+settingsModal.oncancel=e=>{ if (savingSettings) e.preventDefault(); };
+settingsForm.onsubmit=async e=>{
+  e.preventDefault();
+  if (savingSettings) return;
+  savingSettings=true;
+  el('settings-error').textContent='';
+  el('settings-save').disabled=el('settings-close').disabled=true;
+  const read=(group,value)=>Object.fromEntries(Object.keys(settingsData[group]).map(key=>[key,value(settingsField(group+'.'+key))]));
+  const settings={
+    outputs:read('outputs',f=>f.checked),
+    publication:read('publication',f=>f.value),
+    audio:read('audio',f=>f.type==='checkbox'?f.checked:f.valueAsNumber),
+    storage:read('storage',f=>f.value),
+    minimumSeconds:Math.round(settingsField('minimum').valueAsNumber*60),
+    taverns:{notify:settingsField('taverns.notify').checked,
+      channels:[...el('settings-channels').querySelectorAll('input:checked')].map(i=>i.value)},
+  };
+  try {
+    await podcastRequest('settings',{settings,revision:settingsRevision});
+    settingsModal.close();
+    notice('Configurações salvas. Valem a partir do próximo processamento.');
+  } catch (error) { el('settings-error').textContent=error.message; }
+  finally {
+    savingSettings=false;
+    el('settings-save').disabled=el('settings-close').disabled=false;
+  }
 };
 
 const sessionModal=el('session');
@@ -657,7 +929,7 @@ el('session-form').onsubmit=async event=>{
 async function showSteps(row) {
   const names=['Obter ZIP','Extrair e identificar','Mixar áudio','Editar e compilar','Transcrever',
     'Legendas e roteiro','Resumo e sugestões','Votação do nome','Nome e metadados','Envio ao R2',
-    'RSS e transcrições','Confirmar publicação','Anúncio no Discord'];
+    'RSS e transcrições','Confirmar publicação','Anúncio'];
   const modal=node('dialog'), title=node('h3',sessionName(row)), list=node('ol');
   const status=node('p'), retry=node('button','','start-session'), close=node('button','Fechar');
   status.setAttribute('role','status');
@@ -700,8 +972,8 @@ async function showSteps(row) {
       retry.hidden=!data.kind;
       retry.textContent='Retomar · '+names[data.current];
       retry.onclick=async()=>{
-        const warning=data.kind==='publish'?'A votação e o áudio serão preservados. A publicação poderá atualizar o RSS e anunciar no Discord.':
-          data.kind==='announcement'?'Confira se a mensagem já chegou ao Discord antes de reenviar.':
+        const warning=data.kind==='publish'?'A votação e o áudio serão preservados. A publicação poderá atualizar o RSS e anunciar o episódio.':
+          data.kind==='announcement'?'Confira se a mensagem já chegou ao Discord e à Tav.gg antes de reenviar.':
           'Os arquivos válidos serão reaproveitados. O Gemini pode gerar custos.';
         if (sending || !confirm('Retomar em '+names[data.current]+'? '+warning)) return;
         sending=true;retry.disabled=true;clearTimeout(timer);
@@ -754,7 +1026,7 @@ el('join-close').onclick=()=>joinModal.close();
 async function partAction(payload){
   clearTimeout(partTimer);
   const status=el('parts-status');
-  el('scan').disabled=true;selectionCount();
+  el('scan').disabled=el('upload').disabled=true;selectionCount();
   try{
     const job=await sessionRequest('parts',payload);
     status.hidden=!job.message;status.textContent=job.message||'';
@@ -764,9 +1036,53 @@ async function partAction(payload){
     }
     if(job.message){version=undefined;await load();}
   }catch(e){status.hidden=false;status.textContent=e.message;}
-  el('scan').disabled=false;selectionCount();
+  el('scan').disabled=el('upload').disabled=false;selectionCount();
 }
 el('scan').onclick=()=>partAction({action:'scan'});
+let sendingZip=false;
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function sendPart(id,offset,blob) {
+  for (let attempt=0;;attempt++) {
+    let response;
+    try {
+      response=await fetch('/api/sessions/upload?id='+encodeURIComponent(id)+'&offset='+offset,
+        {method:'POST',headers:{'Content-Type':'application/octet-stream'},body:blob});
+    } catch { /* Sem conexão. Tenta de novo abaixo. */ }
+    const data=response && await response.json().catch(()=>({}));
+    if (response?.ok && Number.isSafeInteger(data.offset)) return data.offset;
+    if (response && response.status<500) throw new Error(data.error||'O servidor recusou o envio.');
+    if (attempt===5) throw new Error('O envio foi interrompido. Confira a conexão e envie de novo.');
+    await wait(1000*2**attempt);
+  }
+}
+async function sendZip(file) {
+  if (sendingZip) return;
+  sendingZip=true;
+  clearTimeout(partTimer);
+  const status=el('parts-status');
+  const show=text=>{status.hidden=false;status.textContent=text;};
+  el('scan').disabled=el('upload').disabled=true;selectionCount();
+  try {
+    show('Preparando o envio de '+file.name+'…');
+    const {id,chunk}=await sessionRequest('parts',{action:'upload',name:file.name,size:file.size});
+    for (let offset=0;offset<file.size;) {
+      show('Enviando '+file.name+' · '+Math.floor(offset/file.size*100)+'%. Mantenha esta página aberta.');
+      offset=await sendPart(id,offset,file.slice(offset,offset+chunk));
+    }
+    sendingZip=false;
+    await partAction({action:'import',id});
+  } catch(e) {
+    show(e.message);
+    el('scan').disabled=el('upload').disabled=false;selectionCount();
+  } finally { sendingZip=false; }
+}
+el('upload').onclick=()=>el('upload-file').click();
+el('upload-file').onchange=()=>{
+  const file=el('upload-file').files[0];
+  el('upload-file').value='';
+  if (file) void sendZip(file);
+};
+window.addEventListener('beforeunload',e=>{ if (sendingZip) e.preventDefault(); });
 el('join-save').onclick=()=>{
   const title=el('join-title').value.trim();
   if(!title){el('join-title').focus();return;}
