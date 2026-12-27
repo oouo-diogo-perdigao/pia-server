@@ -573,7 +573,8 @@ const processingConfig = async account => {
   return result;
 };
 const feedRebuilder = createFeedRebuilder({ pool, resolveConfig: processingConfig,
-  worker: { command: podcastPython || 'python3', cwd: podcastRoot, env: podcastEnv },
+  // PIA_PODCAST_PYTHON pode ser o cliente do worker remoto. Os feeds são refeitos aqui, com o Python da imagem.
+  worker: { command: 'python3', cwd: podcastRoot, env: podcastEnv },
   publishing: account => recordings(account).some(({ meta }) => meta.publication?.status === 'publishing') });
 const feedState = account => {
   const { finished, ...state } = feedRebuilder.status(account.id) || {};
