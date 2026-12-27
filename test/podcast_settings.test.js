@@ -18,7 +18,7 @@ test('settings keep the profile values and fields the web does not edit',()=>{
   assert.equal(settings.outputs.vtt,true);
   assert.equal(settings.minimumSeconds,600);
   assert.equal(settings.audio.loudness_lufs,-14);
-  assert.equal(settings.publication.ownerEmail,'');
+  assert.equal('ownerEmail' in settings.publication,false);
   assert.deepEqual(validateSettings(settings),settings);
   const config = applySettings(profile,settings);
   assert.deepEqual(config.nomes_reais,profile.nomes_reais);
@@ -26,7 +26,8 @@ test('settings keep the profile values and fields the web does not edit',()=>{
   assert.equal(config.processing.duplicate_max_seconds,3600);
   assert.equal(config.integrations.google_folder,'g');
   assert.deepEqual(config.integrations.taverns_channels,[TAVERN]);
-  assert.deepEqual(config.options,{OWNER_EMAIL:''});
+  const old = applySettings(profile,{...settings,publication:{...settings.publication,ownerEmail:'x@y.org'}});
+  assert.equal(JSON.stringify(old).includes('x@y.org'),false);
 });
 
 test('an account without a desktop profile gets a complete worker configuration',()=>{
@@ -40,7 +41,7 @@ test('invalid settings are refused',()=>{
   const s=valid();
   for (const change of [{outputs:{...s.outputs,srt:'x'}},{minimumSeconds:-1},{minimumSeconds:null},{audio:{...s.audio,compressor_ratio:0}},
     {audio:{...s.audio,loudness_lufs:null}},{audio:{...s.audio,keep_silence_seconds:9}},{publication:{...s.publication,website:'x.com'}},
-    {publication:{...s.publication,language:'portugues'}},{publication:{...s.publication,ownerEmail:'x'}},{publication:{...s.publication,brand:' '}},
+    {publication:{...s.publication,language:'portugues'}},{publication:{...s.publication,brand:' '}},
     {taverns:{notify:true,channels:[]}},{taverns:{notify:true,channels:['x']}},{storage:null}])
     assert.throws(()=>validateSettings({...s,...change}),JSON.stringify(change));
   assert.throws(()=>validateSettings(undefined));

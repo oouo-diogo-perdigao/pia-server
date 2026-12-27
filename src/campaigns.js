@@ -16,6 +16,8 @@ export async function migrateCampaigns(db) {
     ALTER TABLE pia_server.campaigns ADD COLUMN IF NOT EXISTS cover text;
     -- ETag da página de transcrições. NULL pede uma página nova na próxima sincronização.
     ALTER TABLE pia_server.campaigns ADD COLUMN IF NOT EXISTS page text;
+    -- E-mail do dono já gravado no RSS. Diferente do e-mail da conta, o feed é corrigido.
+    ALTER TABLE pia_server.campaigns ADD COLUMN IF NOT EXISTS owner_email text;
     DROP INDEX IF EXISTS pia_server.campaign_narrator;
     CREATE TABLE IF NOT EXISTS pia_server.episode_moves (
       account_id bigint NOT NULL, audio text NOT NULL, target text NOT NULL,
@@ -274,11 +276,15 @@ export async function listMoves(db,id) {
 }
 
 // Cria feeds e páginas que faltam, reaplica as edições de campanha e os episódios movidos.
-export async function applyCampaigns(db,id,storage,pages) {
+export async function applyCampaigns(db,id,storage,pages,apply=rss) {
   const edits=(await listCampaigns(db,id)).filter(c=>c.edited);
   const moves=await listMoves(db,id);
   await pages?.(db,id,storage,moves);
-  if (edits.length || moves.length) await rss(storage,{action:'apply',edits,moves});
+  const {rows:stale}=await db.query(`SELECT c.rss_key,a.email FROM pia_server.campaigns c JOIN pia_server.accounts a ON a.id=c.account_id
+    WHERE a.id=$1 AND a.email<>'' AND c.owner_email IS DISTINCT FROM a.email`,[id]);
+  const owners=stale.map(c=>c.rss_key), email=stale[0]?.email;
+  if (edits.length || moves.length || owners.length) await apply(storage,{action:'apply',edits,moves,owners,email});
+  if (owners.length) await db.query('UPDATE pia_server.campaigns SET owner_email=$3 WHERE account_id=$1 AND rss_key=ANY($2::text[])',[id,owners,email]);
   await db.query('UPDATE pia_server.session_sources SET rss_pending=false,rss_failed=false,rss_checked=now() WHERE account_id=$1',[id]);
 }
 
@@ -296,7 +302,8 @@ export async function reconcileCampaigns(pool,resolveConfig,pages) {
       OR EXISTS(SELECT 1 FROM pia_server.session_catalog c WHERE c.account_id=a.id AND c.source='recording'
         AND (c.details->>'publishedAt')::timestamptz>s.rss_checked))
       AND (EXISTS(SELECT 1 FROM pia_server.episode_moves WHERE account_id=a.id) OR
-           EXISTS(SELECT 1 FROM pia_server.campaigns WHERE account_id=a.id AND (edited OR page='' OR (page IS NULL AND NOT closed))))`);
+           EXISTS(SELECT 1 FROM pia_server.campaigns WHERE account_id=a.id AND
+             (edited OR page='' OR (page IS NULL AND NOT closed) OR (a.email<>'' AND owner_email IS DISTINCT FROM a.email))))`);
   for (const account of rows) {
     try { await syncCampaigns(pool,account,resolveConfig,pages); }
     catch {

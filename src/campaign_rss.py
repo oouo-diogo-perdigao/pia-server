@@ -67,6 +67,15 @@ def edit(ch, data):
         put(image, "link", data["link"])
 
 
+def set_owner(ch, email):
+    ch.ownerDocument.documentElement.setAttribute("xmlns:itunes", ITUNES)
+    owner = field(ch, "itunes:owner")
+    if not owner:
+        owner = ch.insertBefore(ch.ownerDocument.createElement("itunes:owner"), field(ch, "item"))
+        put(owner, "itunes:name", text(ch, "itunes:author") or text(ch, "title"))
+    put(owner, "itunes:email", email)
+
+
 def media_id(url):
     parsed = urlsplit(url)
     return (parsed.hostname, unquote(parsed.path))
@@ -240,6 +249,10 @@ def execute(bucket, job):
             continue
         edit(bucket.read(key), details)
         bucket.save(key)
+    for key in job.get("owners", []):
+        if bucket.exists(key):
+            set_owner(bucket.read(key), job["email"])
+            bucket.save(key)
     for move in job["moves"]:
         target = move["target"]
         prepare_destination(bucket.read(target), move)
