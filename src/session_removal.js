@@ -115,6 +115,11 @@ export async function sessionRemoval(pool,account,config,input,ready) {
     // The tombstones prevent a concurrent stale inventory from restoring deleted entries.
     await db.query("UPDATE pia_server.session_catalog SET details='{\"removed\":true}',updated_at=now() WHERE account_id=$1 AND ((source='recording' AND source_key=$2) OR (source='storage' AND source_key=$3))",[id,row.recordingId,job?.stem]);
     if (audio) await db.query("DELETE FROM pia_server.episode_moves WHERE account_id=$1 AND audio=$2",[id,audio]);
+    // A página pode mostrar o episódio com outro nome ou em outra campanha. O valor vazio pede uma página nova até em campanha finalizada.
+    if (job?.feeds.length) {
+      await db.query("UPDATE pia_server.campaigns SET page='' WHERE account_id=$1 AND rss_key=ANY($2::text[])",[id,job.feeds]);
+      await db.query('UPDATE pia_server.session_sources SET rss_pending=true WHERE account_id=$1',[id]);
+    }
     if (recording) rmSync(recording.dir,{recursive:true});
     return {ok:true};
   }));

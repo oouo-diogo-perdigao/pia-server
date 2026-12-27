@@ -30,7 +30,8 @@ export function createPages({ resolveConfig, worker, run = job => python(worker,
     const involved = new Set(moves.flatMap(m => [m.target, ...m.origins]));
     const { rows } = await db.query('SELECT rss_key,page FROM pia_server.campaigns WHERE account_id=$1', [id]);
     const versions = new Map(rows.map(row => [row.rss_key, row.page]));
-    const items = (await listCampaigns(db, id)).filter(c => involved.has(c.rss_key) || (!c.closed && !versions.get(c.rss_key)))
+    const items = (await listCampaigns(db, id)).filter(c => involved.has(c.rss_key) || versions.get(c.rss_key) === '' ||
+      (!c.closed && !versions.get(c.rss_key)))
       .map(c => ({ table: table(c), page: versions.get(c.rss_key) }));
     if (!items.length) return;
     const { pages } = await run({ action: 'pages', config, storage, items, moves });
