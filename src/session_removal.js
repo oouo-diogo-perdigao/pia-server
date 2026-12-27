@@ -117,7 +117,7 @@ export async function sessionRemoval(pool,account,config,input,ready) {
     if (audio) await db.query("DELETE FROM pia_server.episode_moves WHERE account_id=$1 AND audio=$2",[id,audio]);
     // A página pode mostrar o episódio com outro nome ou em outra campanha. O valor vazio pede uma página nova até em campanha finalizada.
     if (job?.feeds.length) {
-      await db.query('UPDATE pia_server.campaigns SET page='' WHERE account_id=$1 AND rss_key=ANY($2::text[])',[id,job.feeds]);
+      await db.query("UPDATE pia_server.campaigns SET page='' WHERE account_id=$1 AND rss_key=ANY($2::text[])",[id,job.feeds]);
       await db.query('UPDATE pia_server.session_sources SET rss_pending=true WHERE account_id=$1',[id]);
     }
     if (recording) rmSync(recording.dir,{recursive:true});
