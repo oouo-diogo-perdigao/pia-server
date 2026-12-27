@@ -205,7 +205,7 @@ export async function partsRequest(db,a,data,refresh) {
     patchRecording(item.dir,{sessionTitle:label(data.title)});
     await refresh();return {ok:true};
   });
-  if(data.action==='upload')return startUpload(a.id,data);
+  if(data.action==='upload')return {ok:true,...await startUpload(a.id,data)};
   if(!['scan','merge','import'].includes(data.action))throw Error('Ação inválida.');
   const next={running:true,message:'Iniciando…'};
   jobs.set(a.id,next);
