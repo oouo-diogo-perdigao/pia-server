@@ -13,6 +13,8 @@ export async function migrateCampaigns(db) {
       updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(account_id,rss_key)
     );
     ALTER TABLE pia_server.campaigns ADD COLUMN IF NOT EXISTS cover text;
+    -- ETag da página de transcrições. NULL pede uma página nova na próxima sincronização.
+    ALTER TABLE pia_server.campaigns ADD COLUMN IF NOT EXISTS page text;
     DROP INDEX IF EXISTS pia_server.campaign_narrator;
     CREATE TABLE IF NOT EXISTS pia_server.episode_moves (
       account_id bigint NOT NULL, audio text NOT NULL, target text NOT NULL,
@@ -121,12 +123,21 @@ export async function campaignData(db,id,sessions) {
   const {rows:moves}=await db.query('SELECT audio,target,season,episode,title FROM pia_server.episode_moves WHERE account_id=$1',[id]);
   const byAudio=new Map(moves.map(m=>[m.audio,m]));
   const byKey=new Map(campaigns.map(c=>[c.rss_key,c]));
+  const {rows:made}=await db.query(`SELECT c.rss_key,s.public_url FROM pia_server.campaigns c
+    JOIN pia_server.session_sources s USING(account_id) WHERE account_id=$1 AND c.page IS NOT NULL`,[id]);
+  const bases=new Map(made.map(m=>[m.rss_key,m.public_url]));
   for (const c of campaigns) {
     const folder=c.rss_key.split('/')[1];
     const samples=sessions.filter(s=>s.campaign===folder);
     c.cover=c.cover || samples.find(s=>s.cover)?.cover;
     c.rss=samples.find(s=>s.links?.RSS)?.links.RSS;
     c.transcripts=samples.find(s=>s.links?.['Transcrições gerais'])?.links['Transcrições gerais'];
+    if (bases.has(c.rss_key)) {
+      // Uma campanha sem episódio próprio também tem feed e página.
+      const base=bases.get(c.rss_key).replace(/\/$/,'')+'/campaigns/'+encodeURIComponent(folder);
+      c.rss=base+'/rss.xml';
+      c.transcripts=base+'/transcripts.html';
+    }
   }
   for (const s of sessions) {
     const move=byAudio.get(s.links?.MP3);
@@ -147,12 +158,14 @@ export async function campaignData(db,id,sessions) {
   return campaigns;
 }
 
-export async function locked(pool,account,resolveConfig,fn) {
+export async function locked(pool,account,resolveConfig,fn,wait=false) {
   const value=(await resolveConfig(account)).value;
   const db=await pool.connect();
   try {
     await db.query('BEGIN');
-    const {rows:[source]}=await db.query('SELECT * FROM pia_server.session_sources WHERE account_id=$1 FOR UPDATE NOWAIT',[account.id]);
+    // Pedidos da tela esperam uma sincronização curta. Tarefas de fundo tentam mais tarde.
+    if (wait) await db.query("SET LOCAL lock_timeout='20s'");
+    const {rows:[source]}=await db.query('SELECT * FROM pia_server.session_sources WHERE account_id=$1 FOR UPDATE'+(wait?'':' NOWAIT'),[account.id]);
     const storage=value?.storage;
     if (!storage || !source || storage.endpoint!==source.endpoint || storage.bucket!==source.bucket || storage.publicUrl!==source.public_url)
       throw new Error('Confira a conta de armazenamento da campanha.');
@@ -184,8 +197,9 @@ export async function createCampaign(pool,account,resolveConfig,request) {
     await db.query(`INSERT INTO pia_server.campaigns(account_id,rss_key,name,title,description,author,link,narrator,players,explicit,closed)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[account.id,key,c.name,c.title,c.description,c.author,c.link,c.narrator,
       JSON.stringify(c.players),c.explicit,c.closed]);
-    return {ok:true,key,pending:false};
-  });
+    await db.query('UPDATE pia_server.session_sources SET rss_pending=true WHERE account_id=$1',[account.id]);
+    return {ok:true,key,pending:true};
+  },true);
 }
 
 export async function saveCover(pool,account,resolveConfig,key,image,run=rss) {
@@ -195,9 +209,10 @@ export async function saveCover(pool,account,resolveConfig,key,image,run=rss) {
     const {cover}=await run(storage,{action:'cover',key,image:image.toString('base64')});
     // O parâmetro evita que o navegador mostre a imagem anterior. No RSS o endereço continua o mesmo.
     const url=cover+'?v='+Date.now();
-    await db.query('UPDATE pia_server.campaigns SET cover=$3,updated_at=now() WHERE account_id=$1 AND rss_key=$2',[account.id,key,url]);
+    await db.query('UPDATE pia_server.campaigns SET cover=$3,page=NULL,updated_at=now() WHERE account_id=$1 AND rss_key=$2',[account.id,key,url]);
+    await db.query('UPDATE pia_server.session_sources SET rss_pending=true WHERE account_id=$1',[account.id]);
     return {ok:true,cover:url};
-  });
+  },true);
 }
 
 export async function changeCampaign(pool,account,resolveConfig,request,readCatalog) {
@@ -214,7 +229,7 @@ export async function changeCampaign(pool,account,resolveConfig,request,readCata
         throw new Error('Esse nome já está em uso.');
       pending=['title','description','author','link','explicit'].some(k=>current[k]!==c[k]);
       await db.query(`UPDATE pia_server.campaigns SET name=$3,title=$4,description=$5,author=$6,link=$7,
-        narrator=$8,players=$9,explicit=$10,closed=$11,edited=edited OR $12,revision=revision+1,updated_at=now()
+        narrator=$8,players=$9,explicit=$10,closed=$11,edited=edited OR $12,page=CASE WHEN $12 THEN NULL ELSE page END,revision=revision+1,updated_at=now()
         WHERE account_id=$1 AND rss_key=$2`,[id,current.rss_key,c.name,c.title,c.description,c.author,c.link,
         c.narrator,JSON.stringify(c.players),c.explicit,c.closed,pending]);
     } else if (['move','episode'].includes(request.action)) {
@@ -241,32 +256,38 @@ export async function changeCampaign(pool,account,resolveConfig,request,readCata
         ON CONFLICT(account_id,audio) DO UPDATE SET target=excluded.target,season=excluded.season,episode=excluded.episode,
         origins=ARRAY(SELECT DISTINCT unnest(m.origins||excluded.origins)),item=excluded.item,title=coalesce(excluded.title,m.title),updated_at=now()`,
         [id,audio,target,season,episode,current.rss_key,item,title?.trim()||null]);
+      await db.query('UPDATE pia_server.campaigns SET page=NULL WHERE account_id=$1 AND rss_key=ANY($2::text[])',[id,[current.rss_key,target]]);
       pending=true;
     } else throw new Error('Ação inválida.');
     if (pending) await db.query('UPDATE pia_server.session_sources SET rss_pending=true WHERE account_id=$1',[id]);
     return {pending};
-  });
+  },true);
 }
 
-// Reaplica nos feeds as edições de campanha e os episódios movidos.
-export async function applyCampaigns(db,id,storage) {
+export async function listMoves(db,id) {
+  return (await db.query('SELECT audio,target,season,episode,origins,item,title FROM pia_server.episode_moves WHERE account_id=$1 ORDER BY updated_at',[id])).rows;
+}
+
+// Cria feeds e páginas que faltam, reaplica as edições de campanha e os episódios movidos.
+export async function applyCampaigns(db,id,storage,pages) {
   const edits=(await listCampaigns(db,id)).filter(c=>c.edited);
-  const {rows:moves}=await db.query('SELECT audio,target,season,episode,origins,item,title FROM pia_server.episode_moves WHERE account_id=$1 ORDER BY updated_at',[id]);
+  const moves=await listMoves(db,id);
+  await pages?.(db,id,storage,moves);
   if (edits.length || moves.length) await rss(storage,{action:'apply',edits,moves});
   await db.query('UPDATE pia_server.session_sources SET rss_pending=false,rss_failed=false,rss_checked=now() WHERE account_id=$1',[id]);
 }
 
-export async function syncCampaigns(pool,account,resolveConfig) {
-  return locked(pool,account,resolveConfig,(db,source,storage)=>applyCampaigns(db,account.id,storage));
+export async function syncCampaigns(pool,account,resolveConfig,pages) {
+  return locked(pool,account,resolveConfig,(db,source,storage)=>applyCampaigns(db,account.id,storage,pages && ((...args)=>pages(account,...args))));
 }
 
-export async function reconcileCampaigns(pool,resolveConfig) {
+export async function reconcileCampaigns(pool,resolveConfig,pages) {
   const {rows}=await pool.query(`SELECT a.* FROM pia_server.accounts a JOIN pia_server.session_sources s ON a.id=s.account_id
     WHERE (s.rss_pending OR s.rss_failed OR s.rss_checked IS NULL OR s.rss_checked<now()-interval '15 minutes')
       AND (EXISTS(SELECT 1 FROM pia_server.episode_moves WHERE account_id=a.id) OR
-           EXISTS(SELECT 1 FROM pia_server.campaigns WHERE account_id=a.id AND edited))`);
+           EXISTS(SELECT 1 FROM pia_server.campaigns WHERE account_id=a.id AND (edited OR (page IS NULL AND NOT closed))))`);
   for (const account of rows) {
-    try { await syncCampaigns(pool,account,resolveConfig); }
+    try { await syncCampaigns(pool,account,resolveConfig,pages); }
     catch {
       await pool.query('UPDATE pia_server.session_sources SET rss_failed=true WHERE account_id=$1',[account.id]);
       console.error('Falha ao reconciliar o RSS da conta.');
