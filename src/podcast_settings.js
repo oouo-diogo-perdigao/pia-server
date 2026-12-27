@@ -12,7 +12,7 @@ export async function migrateSettings(db) {
 
 export const defaults = {
   outputs: { 'resumo.json': true, srt: true, vtt: true, txt: true },
-  publication: { brand: 'PIA', website: '', copyright: '', genre: 'Podcast', comment: '', language: 'pt-BR', ownerEmail: '' },
+  publication: { brand: 'PIA', website: '', copyright: '', genre: 'Podcast', comment: '', language: 'pt-BR' },
   minimumSeconds: 1800,
   audio: { remove_silence: true, silence_threshold_db: -40, minimum_silence_seconds: 1.5, keep_silence_seconds: 0.6,
     fade_seconds: 0.005, compressor_threshold_db: -18, compressor_ratio: 4, compressor_attack_ms: 20,
@@ -40,7 +40,8 @@ export function settingsFromConfig(config) {
 }
 
 export function applySettings(config, settings) {
-  const { ownerEmail, ...publication } = settings.publication;
+  // Configurações antigas podem trazer um e-mail digitado. O feed usa sempre o e-mail da conta.
+  const publication = pick(defaults.publication, settings.publication);
   return { ...config,
     outputs: { ...settings.outputs, mp3: true },
     publication: { unpublished_prefix: 'unpublish', ...config.publication, ...publication },
@@ -48,7 +49,6 @@ export function applySettings(config, settings) {
     audio: { ...config.audio, ...settings.audio },
     integrations: { ...config.integrations, storage_account: settings.storage.account, storage_bucket: settings.storage.bucket,
       taverns_notify: settings.taverns.notify, taverns_channels: settings.taverns.channels },
-    options: { ...config.options, OWNER_EMAIL: ownerEmail },
   };
 }
 
@@ -74,14 +74,11 @@ export function validateSettings(input) {
   const p = object(input?.publication);
   const publication = { brand: text(p.brand, 120, 'Marca'), website: text(p.website, 2000, 'Site'),
     copyright: text(p.copyright, 300, 'Direitos autorais'), genre: text(p.genre, 120, 'Gênero'),
-    comment: text(p.comment, 1000, 'Comentário'), language: text(p.language, 5, 'Idioma'),
-    ownerEmail: text(p.ownerEmail, 254, 'E-mail') };
+    comment: text(p.comment, 1000, 'Comentário'), language: text(p.language, 5, 'Idioma') };
   if (!publication.brand) throw new Error('Informe a marca.');
   if (!/^[a-z]{2}(-[A-Z]{2})?$/.test(publication.language)) throw new Error('Use um código de idioma, como pt-BR.');
   if (publication.website && !(/^https?:\/\//.test(publication.website) && URL.canParse(publication.website)))
     throw new Error('O site precisa começar com https:// ou http://.');
-  if (publication.ownerEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(publication.ownerEmail))
-    throw new Error('Informe um e-mail válido ou deixe em branco.');
   if (!Number.isInteger(input.minimumSeconds) || input.minimumSeconds < 0 || input.minimumSeconds > 86400)
     throw new Error('A duração mínima deve ficar entre 0 e 1440 minutos.');
   const audio = { remove_silence: flag(input.audio?.remove_silence) };

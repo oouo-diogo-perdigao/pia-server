@@ -72,6 +72,17 @@ class CampaignRssTest(unittest.TestCase):
         self.assertEqual(self.bucket.writes,[A])
         self.assertEqual(metadata(parse(self.bucket.docs[A]))["title"],"Novo")
 
+    def test_owner_email_replaces_adds_and_skips_missing_feeds(self):
+        owner=b"<itunes:owner><itunes:name>Mesa</itunes:name><itunes:email>old@example.org</itunes:email></itunes:owner><item>"
+        self.bucket.docs[A]=self.bucket.docs[A].replace(b"<item>",owner,1)
+        job=dict(action="apply",edits=[],moves=[],owners=[A,B,"campaigns/Nova/rss.xml"],email="ana@example.org")
+        execute(self.bucket,job)
+        for key,name in ((A,"Mesa"),(B,"Title")):
+            channel=parse(self.bucket.docs[key])
+            self.assertEqual(len(children(channel,"itunes:owner")),1)
+            self.assertEqual([text(field(channel,"itunes:owner"),t) for t in ("itunes:name","itunes:email")],[name,"ana@example.org"])
+            self.assertEqual(len(children(channel,"item")),1)
+
     def test_cover_keeps_the_previous_image(self):
         import base64
         def send(data,key="campaigns/A Ç/rss.xml"):

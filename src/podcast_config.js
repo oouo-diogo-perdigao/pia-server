@@ -31,6 +31,8 @@ export async function resolvePodcastConfig(account, { workerReady = false } = {}
   if (people) config = applyPeople(config, people.people);
   const saved = await savedSettings(pool, account.id);
   if (saved) config = applySettings(config, saved.settings);
+  // O e-mail do dono no RSS é sempre o da conta, para o publicador e para os feeds refeitos.
+  config.options = { ...config.options, OWNER_EMAIL: account.email };
   config.campaign_details ||= {};
   if (!Object.keys(config.campaign_details).length) {
     const { rows } = await pool.query('SELECT 1 FROM pia_server.campaigns WHERE account_id=$1 LIMIT 1', [account.id]);

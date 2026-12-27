@@ -9,6 +9,7 @@
 - O servidor anuncia os episódios também nos canais escolhidos da Tav.gg. Uma nova tentativa envia só o que faltou.
 - Em Gerenciar campanhas, narrador e jogadores são escolhidos entre os cadastrados em Jogadores e nicks.
 - Uma campanha nova já recebe feed e página de transcrições. A página passa a acompanhar episódios movidos ou renomeados.
+- O e-mail do dono em todos os feeds RSS é o e-mail da conta da PIA, sem campo para digitar.
 - Os links de RSS e transcrições por campanha não aparecem mais repetidos.
 - Gerenciar campanhas permite criar uma campanha e trocar a capa.
 - Mudar o nome, o número ou a campanha de um episódio atualiza também a transcrição, o resumo, os dados do MP3 e o feed. Ao trocar de campanha, os personagens passam a ser os da campanha nova. Os endereços dos arquivos não mudam.

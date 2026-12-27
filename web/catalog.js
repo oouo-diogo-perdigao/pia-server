@@ -775,7 +775,9 @@ async function podcastRequest(name,payload) {
 function fillSettings({settings,accounts}) {
   settingsData=settings;
   for (const [key,value] of Object.entries(settings.outputs)) settingsField('outputs.'+key).checked=value;
-  for (const [key,value] of Object.entries(settings.publication)) settingsField('publication.'+key).value=value;
+  const {ownerEmail,...publication}=settings.publication;
+  el('settings-email').value=document.getElementById('account-email').textContent;
+  for (const [key,value] of Object.entries(publication)) settingsField('publication.'+key).value=value;
   for (const [key,value] of Object.entries(settings.audio)) {
     if (key==='remove_silence') settingsField('audio.'+key).checked=value;
     else settingsField('audio.'+key).value=value;

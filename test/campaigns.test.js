@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
 import {createPages} from '../src/feed_rebuild.js';
-import {campaignKey,createCampaign,listCampaigns,migrateCampaigns,reconcileCampaigns,saveCover,validateCampaign,overlay,campaignData} from '../src/campaigns.js';
+import {applyCampaigns,campaignKey,createCampaign,listCampaigns,migrateCampaigns,reconcileCampaigns,saveCover,validateCampaign,overlay,campaignData} from '../src/campaigns.js';
 const c={rss_key:'campaigns/B/rss.xml',name:'Nova',title:'Teste',description:'Texto',
   link:'https://example.com',author:'Autor',narrator:'Novo',explicit:false,closed:false,players:{Alice:'Lia'}};
 test('preserves unrelated settings, removes closed campaigns from detection and replaces narrator',()=>{
@@ -42,7 +42,7 @@ test('sends every active table of a narrator and keeps single tables unchanged',
 
 test('creates a campaign once, asks for its feed, and stores its cover',async()=>{
   const db=new PGlite();
-  await db.exec(`CREATE SCHEMA pia_server; CREATE TABLE pia_server.accounts(id bigint PRIMARY KEY); INSERT INTO pia_server.accounts VALUES(1);
+  await db.exec(`CREATE SCHEMA pia_server; CREATE TABLE pia_server.accounts(id bigint PRIMARY KEY,email text NOT NULL DEFAULT ''); INSERT INTO pia_server.accounts VALUES(1);
     CREATE TABLE pia_server.session_sources(account_id bigint PRIMARY KEY,endpoint text,bucket text,public_url text);
     CREATE TABLE pia_server.session_catalog(account_id bigint,source text,details jsonb);
     INSERT INTO pia_server.session_sources VALUES(1,'e','b','p')`);
@@ -73,6 +73,14 @@ test('creates a campaign once, asks for its feed, and stores its cover',async()=
   const [listed]=await campaignData(db,1,[]);
   assert.equal(listed.rss,'p/campaigns/Cr%C3%B4nica%20Nova/rss.xml');
   assert.equal(listed.transcripts,'p/campaigns/Cr%C3%B4nica%20Nova/transcripts.html');
+  // O e-mail da conta vai uma vez para cada feed, e de novo quando a conta muda de e-mail.
+  const sent=[];
+  const sync=()=>applyCampaigns(db,1,{},undefined,async(storage,job)=>{sent.push([job.owners,job.email]);});
+  for (const email of ['ana@example.org','ana@example.org','bia@example.org']) {
+    await db.query('UPDATE pia_server.accounts SET email=$1',[email]);
+    await sync();
+  }
+  assert.deepEqual(sent,['ana@example.org','bia@example.org'].map(email=>[['campaigns/Crônica Nova/rss.xml'],email]));
   for(const name of ['a/b','..','a?b','50%']) assert.throws(()=>campaignKey(name));
   await db.close();
 });
