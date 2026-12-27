@@ -1,4 +1,4 @@
-import { changeCampaign, listCampaigns, overlay, reconcileCampaigns } from './campaigns.js';
+import { changeCampaign, createCampaign, saveCover, listCampaigns, overlay, reconcileCampaigns } from './campaigns.js';
 import { refreshVideos } from './session_youtube.js';
 import { partsRequest } from './audio_parts.js';
 import { appendUpload } from './craig_upload.js';
@@ -82,6 +82,17 @@ function json(res, status, body) {
 
 function googleSignIn(path) {
   return '<a href="' + path + '" class="google-signin"><img src="/google-signin.png" alt=""> Continuar com Google</a>';
+}
+
+async function rawBody(req, limit) {
+  let size = 0;
+  const parts = [];
+  for await (const part of req) {
+    size += part.length;
+    if (size > limit) throw new Error('Arquivo acima do limite.');
+    parts.push(part);
+  }
+  return Buffer.concat(parts);
 }
 
 async function body(req, limit = 65536) {
@@ -380,9 +391,14 @@ async function route(req, res) {
     if (req.headers['content-type'] !== 'application/octet-stream') throw new Error('Envie o arquivo em partes.');
     return json(res, 200, await appendUpload(account.id, url.searchParams.get('id'), Number(url.searchParams.get('offset')), req));
   }
+  if (path === '/api/campaigns/cover') {
+    if (req.headers['content-type'] !== 'image/jpeg') throw new Error('Envie a capa em JPEG.');
+    return json(res, 200, await saveCover(pool, account, podcastConfig, url.searchParams.get('key'), await rawBody(req, 5_000_000)));
+  }
   const data = await body(req);
   if (path === '/api/campaigns') {
-    const saved=await changeCampaign(pool,account,podcastConfig,data,catalog);
+    const saved=await (data.action==='create' ? createCampaign(pool,account,podcastConfig,data) :
+      changeCampaign(pool,account,podcastConfig,data,catalog));
     if (saved.pending) void runCampaignSync();
     return json(res,200,saved);
   }

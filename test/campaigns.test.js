@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {validateCampaign,overlay,campaignData} from '../src/campaigns.js';
+import {PGlite} from '@electric-sql/pglite';
+import {campaignKey,createCampaign,listCampaigns,migrateCampaigns,saveCover,validateCampaign,overlay,campaignData} from '../src/campaigns.js';
 const c={rss_key:'campaigns/B/rss.xml',name:'Nova',title:'Teste',description:'Texto',
   link:'https://example.com',author:'Autor',narrator:'Novo',explicit:false,closed:false,players:{Alice:'Lia'}};
 test('preserves unrelated settings, removes closed campaigns from detection and replaces narrator',()=>{
@@ -36,4 +37,28 @@ test('sends every active table of a narrator and keeps single tables unchanged',
   assert.equal(details['Novo · campaigns/C/rss.xml'].narrator,'Novo');
   assert.equal(details['Novo · campaigns/C/rss.xml'].Campanha,'Segunda');
   assert.equal('narrator' in details.Novo || 'narrator' in details.Outro,false);
+});
+
+test('creates a campaign once, without a pending feed, and stores its cover',async()=>{
+  const db=new PGlite();
+  await db.exec(`CREATE SCHEMA pia_server; CREATE TABLE pia_server.accounts(id bigint PRIMARY KEY); INSERT INTO pia_server.accounts VALUES(1);
+    CREATE TABLE pia_server.session_sources(account_id bigint PRIMARY KEY,endpoint text,bucket text,public_url text);
+    INSERT INTO pia_server.session_sources VALUES(1,'e','b','p')`);
+  await migrateCampaigns({query:sql=>db.exec(sql)});
+  const pool={connect:async()=>({query:(...a)=>db.query(...a),release(){}})};
+  const config=async()=>({value:{storage:{endpoint:'e',bucket:'b',publicUrl:'p'}}});
+  const account={id:1}, input={...c,name:'Crônica Nova'};
+  assert.deepEqual(await createCampaign(pool,account,config,input),{ok:true,key:'campaigns/Crônica Nova/rss.xml',pending:false});
+  await assert.rejects(createCampaign(pool,account,config,{...input,name:'crônica nova'}),/já está em uso/);
+  await assert.rejects(createCampaign(pool,account,config,{...input,name:'Outra',players:{}}),/pelo menos um jogador/);
+  const jpeg=Buffer.from([0xff,0xd8,0xff,1]);
+  const run=async(storage,job)=>{assert.equal(Buffer.from(job.image,'base64').length,4);return {cover:'https://example.org/cover.jpg'};};
+  await saveCover(pool,account,config,'campaigns/Crônica Nova/rss.xml',jpeg,run);
+  await assert.rejects(saveCover(pool,account,config,'campaigns/X/rss.xml',jpeg,run),/indisponível/);
+  await assert.rejects(saveCover(pool,account,config,'campaigns/Crônica Nova/rss.xml',Buffer.from('<svg>'),run),/JPEG/);
+  const [saved]=await listCampaigns(db,1);
+  assert.match(saved.cover,/^https:\/\/example\.org\/cover\.jpg\?v=\d+$/);
+  assert.equal(saved.edited,false);
+  for(const name of ['a/b','..','a?b','50%']) assert.throws(()=>campaignKey(name));
+  await db.close();
 });

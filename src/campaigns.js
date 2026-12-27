@@ -12,6 +12,7 @@ export async function migrateCampaigns(db) {
       edited boolean NOT NULL DEFAULT false, revision integer NOT NULL DEFAULT 1,
       updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(account_id,rss_key)
     );
+    ALTER TABLE pia_server.campaigns ADD COLUMN IF NOT EXISTS cover text;
     DROP INDEX IF EXISTS pia_server.campaign_narrator;
     CREATE TABLE IF NOT EXISTS pia_server.episode_moves (
       account_id bigint NOT NULL, audio text NOT NULL, target text NOT NULL,
@@ -28,7 +29,7 @@ export async function migrateCampaigns(db) {
 }
 
 export async function listCampaigns(db,id) {
-  return (await db.query(`SELECT rss_key,name,title,description,author,link,narrator,players,explicit,closed,revision,edited
+  return (await db.query(`SELECT rss_key,name,title,description,author,link,narrator,players,explicit,closed,revision,edited,cover
     FROM pia_server.campaigns WHERE account_id=$1 ORDER BY closed,name`,[id])).rows;
 }
 
@@ -123,7 +124,7 @@ export async function campaignData(db,id,sessions) {
   for (const c of campaigns) {
     const folder=c.rss_key.split('/')[1];
     const samples=sessions.filter(s=>s.campaign===folder);
-    c.cover=samples.find(s=>s.cover)?.cover;
+    c.cover=c.cover || samples.find(s=>s.cover)?.cover;
     c.rss=samples.find(s=>s.links?.RSS)?.links.RSS;
     c.transcripts=samples.find(s=>s.links?.['Transcrições gerais'])?.links['Transcrições gerais'];
   }
@@ -164,6 +165,39 @@ export async function locked(pool,account,resolveConfig,fn) {
     if (error.code==='23505') throw new Error('Já existe um episódio com esse número.');
     throw error;
   } finally { db.release(); }
+}
+
+// A pasta da campanha no armazenamento nasce do nome e não muda depois.
+export function campaignKey(name) {
+  if (/[/\\?#%]/.test(name) || /^\.+$/.test(name)) throw new Error('O nome não pode ter os símbolos / \\ ? # %.');
+  return 'campaigns/'+name+'/rss.xml';
+}
+
+export async function createCampaign(pool,account,resolveConfig,request) {
+  return locked(pool,account,resolveConfig,async db=>{
+    const c=validateCampaign(request);
+    const key=campaignKey(c.name);
+    const same=value=>value.normalize('NFC').toLowerCase();
+    if ((await listCampaigns(db,account.id)).some(other=>[other.name,other.rss_key.split('/')[1]].some(v=>same(v)===same(c.name))))
+      throw new Error('Esse nome já está em uso.');
+    if (!Object.keys(c.players).length) throw new Error('Adicione pelo menos um jogador e o personagem dele.');
+    await db.query(`INSERT INTO pia_server.campaigns(account_id,rss_key,name,title,description,author,link,narrator,players,explicit,closed)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[account.id,key,c.name,c.title,c.description,c.author,c.link,c.narrator,
+      JSON.stringify(c.players),c.explicit,c.closed]);
+    return {ok:true,key,pending:false};
+  });
+}
+
+export async function saveCover(pool,account,resolveConfig,key,image,run=rss) {
+  if (!image.subarray(0,3).equals(Buffer.from([0xff,0xd8,0xff]))) throw new Error('Envie a capa em JPEG.');
+  return locked(pool,account,resolveConfig,async(db,source,storage)=>{
+    if (!(await listCampaigns(db,account.id)).some(c=>c.rss_key===key)) throw new Error('Campanha indisponível.');
+    const {cover}=await run(storage,{action:'cover',key,image:image.toString('base64')});
+    // O parâmetro evita que o navegador mostre a imagem anterior. No RSS o endereço continua o mesmo.
+    const url=cover+'?v='+Date.now();
+    await db.query('UPDATE pia_server.campaigns SET cover=$3,updated_at=now() WHERE account_id=$1 AND rss_key=$2',[account.id,key,url]);
+    return {ok:true,cover:url};
+  });
 }
 
 export async function changeCampaign(pool,account,resolveConfig,request,readCatalog) {
