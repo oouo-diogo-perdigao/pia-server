@@ -138,7 +138,7 @@ const known = message => Object.assign(new Error(message),{public:true});
 export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaigns,profileConfig,exclusive,busy,published,
   // Guardar perfis de voz depende de a Política de Privacidade em vigor cobrir esse dado.
   keepVoices=process.env.PIA_PODCAST_VOICE_PROFILES==='1',call=callWorker,now=Date.now,budget=600}) {
-  let running = null;
+  let running = null, cleaned = now();
 
   // O endereço do arquivo vem do catálogo. O pedido traz só a referência da sessão.
   async function find(db,account,id) {
@@ -273,6 +273,7 @@ export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaig
   // Um trecho por vez. Entre um trecho e outro, os episódios novos passam na frente.
   function tick() {
     running ??= (async()=>{
+      if (now()-cleaned>86400000) { cleaned = now(); await dropClips(pool); }
       const {rows:[job]} = await pool.query(`SELECT * FROM pia_server.legacy_sessions WHERE state=ANY($1) AND retry_at<=now()
         ORDER BY state='separating',created_at LIMIT 1`,[working]);
       if (job && !await busy()) await exclusive(()=>step(job));
