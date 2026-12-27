@@ -771,7 +771,7 @@ def prepare_session(
             **recording_metadata,
         }
 
-        build_audio = audio_factory or audio_manager_mod.AudioManager
+        build_audio = audio_factory or _SessionAudio
         audio = build_audio(
             archive.name,
             str(extracted_dir),
@@ -962,6 +962,26 @@ def prepare_session(
         }
 
 
+def _has_audio(storage, rss_key: str) -> bool:
+    for item in storage.list_objects(rss_key.rsplit("/", 1)[0] + "/"):
+        key = item.get("Key", "") if isinstance(item, dict) else item
+        if str(key).lower().endswith((".mp3", ".m4a")):
+            return True
+    return False
+
+
+class _SessionAudio(audio_manager_mod.AudioManager):
+    """Uma mesa nova, sem nenhum áudio publicado, começa em S01E01."""
+
+    def obter_temporada_episodio_storage(self):
+        try:
+            return super().obter_temporada_episodio_storage()
+        except RuntimeError:
+            if not self.rss or _has_audio(self.object_storage_manager, self.rss):
+                raise
+            return 1, 1
+
+
 class _PublicationFeed(audio_manager_mod.AudioManager):
     """Consulta a numeração do feed sem reconstruir o áudio preparado."""
 
@@ -984,7 +1004,12 @@ class _PublicationFeed(audio_manager_mod.AudioManager):
                     if all(number):
                         latest = max(latest, number)
             season, episode = latest
-            self._storage_next = (season, episode + 1) if season else latest
+            if season:
+                self._storage_next = (season, episode + 1)
+            else:
+                # Sem nenhum áudio na pasta, este é o primeiro episódio da mesa.
+                has_audio = _has_audio(self.object_storage_manager, self.rss)
+                self._storage_next = latest if has_audio else (1, 1)
         return self._storage_next
 
     def next_number(self, starts_season):
