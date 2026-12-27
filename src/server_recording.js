@@ -1,3 +1,4 @@
+import { failure, describe } from './podcast_diagnostics.js';
 import { statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { needsLocalArchive, patchRecording, previousRecording, recordingDriveTarget, recordings } from './queue.js';
@@ -91,6 +92,12 @@ function hasCompletePreparation(result) {
   return Array.isArray(result?.checkpoints) && result.checkpoints.includes('transcribed') &&
     result.checkpoints.includes('summarized') &&
     Boolean(stringOrNull(result.summary?.quick) && stringOrNull(result.summary?.full));
+}
+
+// Um painel do Discord comporta 25 botões.
+function campaignChoices(items) {
+  return (Array.isArray(items) ? items : []).filter((item) => stringOrNull(item?.key) && stringOrNull(item?.name))
+    .slice(0, 25).map(({ key, name }) => ({ key, name }));
 }
 
 function restorePreparedRecording(dir, meta) {
@@ -191,12 +198,20 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
     if (!needsLocalArchive(meta, true)) return cleanup(account, dir);
     const panels = panelsFor(meta, account);
     const update = (fields) => {
+      if (fields.processing?.status==='failed' || fields.publication?.status==='failed') {
+        const p=fields.processing;
+        const stage=p ? [p.stage,p.progress?.label].filter(Boolean).join(' · ') || 'Preparação' : 'Publicação';
+        const at=new Date(now()).toISOString();
+        fields.failures=[...(meta.failures||[]).slice(-9),describe(fields.failure,stage,at)];
+        if (p?.error) p.error=fields.failures.at(-1).reason;
+        delete fields.failure;
+      }
       meta = patchRecording(dir, fields);
       return panels?.update(meta);
     };
 
     if (!meta.poll) {
-      if (meta.processing?.status === 'failed' || !panels) return;
+      if (['failed', 'campaign'].includes(meta.processing?.status) || !panels) return;
       let prepared = restorePreparedRecording(dir, meta);
       if (!prepared) {
         const reporter = progressReporter(update, now, progressThrottleMs);
@@ -209,7 +224,7 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
           if (await hasActiveRecording()) return waitForRecording();
           const config = await resolveConfig(account, meta);
           if (config.missing.length) {
-            await update({ processing: { status: 'failed', missingConfig: config.missing } });
+            await update({ failure:failure('config'), processing: { status: 'failed', missingConfig: config.missing } });
             return;
           }
           const { archive } = await prepareArchive(account, { dir, meta });
@@ -219,12 +234,14 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
           // Start the worker in this turn, before waiting for the Discord request.
           void reporter.start()?.catch(() => console.error('Falha ao atualizar o progresso do podcast.'));
           prepared = await worker.prepare({
+            ...((meta.craig || meta.parts) && {longRecordingMs:meta.durationMs}),
             recordingId: meta.id,
             archive,
             workDir: join(dir, 'podcast'),
             account: config.value,
             recordingMetadata: { sessionTitle: meta.sessionTitle, seasonEnd: meta.seasonEnd,
-              ...(previousAtStart ? { startsSeason: Boolean(previousAtStart.seasonEnd) } : {}) },
+              ...(meta.campaignKey ? { campaignKey: meta.campaignKey } : {}),
+              ...(previousAtStart || meta.campaignKey ? { startsSeason: Boolean(previousAtStart?.seasonEnd) } : {}) },
           }, (stage, index) => reporter.report(stage, index),
           (event) => reporter.report(event.stage, event.stageIndex, event));
           reporter.stop();
@@ -233,13 +250,20 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
               stage: 'Gravação abaixo da duração mínima', updatedAt: new Date(now()).toISOString() } });
             return cleanup(account, dir);
           }
-          if (!prepared.statePath || !prepared.artifactId || !hasCompletePreparation(prepared)) {
-            throw new Error('Transcrição ou resumo indisponível.');
+          if (prepared.status === 'needs_campaign') {
+            const campaigns = campaignChoices(prepared.campaigns);
+            if (campaigns.length < 2) throw failure('missing');
+            await update({ processing: { ...reporter.current(), status: 'campaign', stage: 'Escolha da mesa',
+              narrator: stringOrNull(prepared.narrator), campaigns, updatedAt: new Date(now()).toISOString() } });
+            return;
           }
-        } catch {
+          if (!prepared.statePath || !prepared.artifactId || !hasCompletePreparation(prepared)) {
+            throw failure('missing');
+          }
+        } catch (error) {
           reporter.stop();
           const progress = reporter.current();
-          await update({ processing: { ...progress, status: 'failed', stages: stageState(progress.phase, 'failed'),
+          await update({ failure:error, processing: { ...progress, status: 'failed', stages: stageState(progress.phase, 'failed'),
             error: 'Falha ao preparar os artefatos da gravação.', updatedAt: new Date(now()).toISOString() } });
           return;
         }
@@ -283,7 +307,7 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
     let result;
     try {
       const config = await resolveConfig(account, meta);
-      if (config.missing.length) throw new Error('Configuração indisponível');
+      if (config.missing.length) throw failure('config');
       result = await worker.publish({
         recordingId: meta.id,
         statePath: meta.processing?.statePath,
@@ -292,10 +316,15 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
         recordingMetadata: { startsSeason },
         account: config.value,
         publishDirect: true,
+      }, (stage,index)=>{
+        if (Number.isInteger(index) && index>=7 && index<=10)
+          patchRecording(dir,{publication:{status:'publishing',startsSeason,stageIndex:index}});
       });
-      if (result.published !== true) throw new Error('Publicação não confirmada');
-    } catch {
-      await update({ publication: { status: 'failed' } });
+      if (result.published !== true) throw failure('unconfirmed');
+    } catch (error) {
+      const last=read(recordingMetaPath(dir),{}).publication;
+      await update({ failure:error, publication: { status: 'failed', startsSeason,
+        stageIndex:error?.podcast?.detail?.stageIndex ?? last?.stageIndex ?? 7 } });
       return;
     }
 
@@ -310,13 +339,16 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
       publishedAt: dateOrNull(result.publishedAt) || new Date(now()).toISOString(),
     };
     // Persist confirmation before announcing so an interrupted send isn't duplicated on restart.
-    await update({ publication });
+    await update({ publication, pendingAnnouncement: result.announcement });
     let announced = false;
     try {
-      await announce(meta, result.announcement, account);
+      await announce(meta, result.announcement, account, pendingAnnouncement=>patchRecording(dir,{pendingAnnouncement}));
       announced = true;
     } catch { /* Publication succeeded. Only the announcement failed. */ }
-    await update({ publication: { ...publication, announced } });
+    await update({ publication: { ...publication, announced },
+      ...(announced && {pendingAnnouncement:null}),
+      ...(!announced && { failures:[...(meta.failures||[]).slice(-9),
+        describe(failure('announcement'),'Anúncio no Discord',new Date(now()).toISOString())] }) });
     await cleanup(account, dir);
   }
 
@@ -337,5 +369,16 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
     return completion;
   }
 
-  return { run, cleanup };
+  async function retryAnnouncement(account,{dir,meta}) {
+    if (meta.publication?.status!=='published' || meta.publication.announced!==false ||
+        !meta.pendingAnnouncement?.parts?.length) throw new Error('Não há anúncio pendente.');
+    try {
+      await announce(meta,meta.pendingAnnouncement,account,pendingAnnouncement=>patchRecording(dir,{pendingAnnouncement}));
+      patchRecording(dir,{publication:{...meta.publication,announced:true},pendingAnnouncement:null});
+    } catch {
+      patchRecording(dir,{failures:[...(meta.failures||[]).slice(-9),describe(failure('announcement'),'Anúncio no Discord',new Date(now()).toISOString())]});
+      throw new Error('Discord não confirmou o anúncio. Confira canal e permissões.');
+    }
+  }
+  return { run, retryAnnouncement, cleanup, running:dir=>jobs.has(dir) };
 }

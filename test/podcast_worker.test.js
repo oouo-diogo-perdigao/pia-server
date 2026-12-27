@@ -38,3 +38,18 @@ test('forwards indexed stages and progress through both callback forms and accep
   assert.deepEqual(await worker.prepare({ recordingId: 'b' }, onStage, onProgress), { statePath: 'state.json' });
   assert.deepEqual(events, [['Transcrever', 4], [4, 1, 3, 'Ana'], ['Transcrever', 4], [4, 1, 3, 'Ana']]);
 });
+
+test('transmits structured diagnostics without exposing raw provider data',async()=>{
+  const {describe}=await import('../src/podcast_diagnostics.js');
+  const event={event:'error',message:'secret',diagnostic:{exception:'CalledProcessError',returncode:1,
+    signals:['secret','option not found'],frames:[['audioManager.py',497,'secret']]}};
+  const worker=createPodcastWorker({command:process.execPath,args:['-e',
+    'process.stdin.resume();process.stdin.on("end",()=>console.log(JSON.stringify('+JSON.stringify(event)+')))']});
+  await assert.rejects(worker.prepare({}),err=>{
+    const log=describe(err,'Editar','2026-12-20');
+    assert.match(log.reason,/FFmpeg/);
+    assert.match(log.technical,/audioManager.py:497/);
+    assert.doesNotMatch(JSON.stringify(log),/secret/);
+    return true;
+  });
+});

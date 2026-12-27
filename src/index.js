@@ -1,3 +1,10 @@
+import { changeCampaign, listCampaigns, overlay, reconcileCampaigns } from './campaigns.js';
+import { refreshVideos } from './session_youtube.js';
+import { partsRequest } from './audio_parts.js';
+import { sessionRemoval } from './session_removal.js';
+import { steps, enqueueRecording, exclusive, prepareServerArchive } from './session_actions.js';
+import { manageZip } from './recording_zip.js';
+import { catalog, migrateCatalog, recordingRows, refreshStorage, saveRows } from './session_catalog.js';
 import { mantineCss, workspaceHtml } from './workspace_ui.js';
 import { recordingFolder } from './recording_format.js';
 import { approveDeviceLogin, beginDeviceLogin, deviceLoginDetails, pollDeviceLogin } from './device_login.js';
@@ -17,7 +24,7 @@ import { accountProfile, begin, cookie, finish, oauthReady, origin } from './aut
 import { identify, migrate, pool, unseal } from './db.js';
 import { DiscordRecorder } from './recorder.js';
 import { createFolder, recordingDestination, recordingFolderPath, recordingFolders } from './drive.js';
-import { cleanupRecordingLocalFiles, findRecording, needsLocalArchive, needsSidecar, prepareRecording,
+import { patchRecording, cleanupRecordingLocalFiles, findRecording, needsLocalArchive, needsSidecar,
   processRecording, processRecordingSidecar, recordingDriveTarget, recordings, recover } from './queue.js';
 import { hash, validateRules } from './state.js';
 import { authenticateDevice, complete, devices, enqueue, jobStatus, pair, poll, revoke } from './devices.js';
@@ -52,6 +59,7 @@ const recovered = new Set();
 let tick, closing = false;
 const publicFiles = new Map([
   ['/', ['text/html; charset=utf-8', workspaceHtml(readFileSync(new URL('../web/index.html', import.meta.url), 'utf8'))]],
+  ['/catalog.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/catalog.js', import.meta.url))]],
   ['/ui.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/ui.js', import.meta.url))]],
   ['/oauth-callback.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/oauth-callback.js', import.meta.url))]],
   ['/pia.svg', ['image/svg+xml', readFileSync(new URL('../web/pia.svg', import.meta.url))]],
@@ -100,7 +108,7 @@ async function status(account, req) {
     recordings: items.map(({ meta }) => ({
       id: meta.id, channelId: meta.channelId, guildId: meta.guildId ?? null, botSlot: meta.botSlot || 'primary',
       folderId: meta.folderId || null, driveAccount: meta.driveAccount || null, name: meta.name, state: meta.state,
-      startedAt: meta.startedAt, endedAt: meta.endedAt ?? null, note: meta.note ?? null, error: meta.lastError ?? null,
+      startedAt: meta.startedAt, endedAt: meta.endedAt ?? null, note: meta.note ?? null, error: meta.lastError ?? null, failure: meta.failures?.at(-1),
       processingMode: meta.processingMode || 'local', processing: meta.processing ?? null, publication: meta.publication ?? null,
     })).sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')))
       .filter((item, index) => index < 50 || item.publication?.status !== 'published'),
@@ -158,7 +166,7 @@ async function route(req, res) {
   if (path.startsWith('/device/') || path === '/mcp' || path === '/health') {
     res.setHeader('X-PIA-Protocol', '1');
   }
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://*.googleusercontent.com; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://*.googleusercontent.com https://rpgsv2.travelrpg.com; frame-ancestors 'none'; base-uri 'none'");
   if (req.method === 'GET' && path === '/health') return json(res, 200, { ok: true, googleLogin: oauthReady() });
   const publicPage = publicResponse(req.method, path, publicFiles);
   if (publicPage) return sendPublic(res, publicPage);
@@ -314,6 +322,21 @@ async function route(req, res) {
   if ((path === '/api/admin' || path.startsWith('/api/admin/')) && !isAdminRequestAuthorized(req, account)) {
     return json(res, 403, { error: ADMIN_VPN_ERROR });
   }
+  if (req.method==='GET' && path==='/api/sessions/steps') {
+    const item=findRecording(account,url.searchParams.get('id'));
+    res.setHeader('Cache-Control','no-store');
+    return item ? json(res,200,steps(account,item.meta)) : json(res,404,{error:'Gravação indisponível.'});
+  }
+  if (req.method === 'GET' && path === '/api/sessions') {
+    const data = await catalog(pool, account.id);
+    const tag = '"' + hash(JSON.stringify(data)) + '"';
+    res.setHeader('ETag', tag);
+    if (req.headers['if-none-match'] === tag) {
+      res.writeHead(304);
+      return res.end();
+    }
+    return json(res, 200, data);
+  }
   if (req.method === 'GET' && path === '/api/status') {
     const snapshot = await status(account, req);
     if (snapshot.pro) {
@@ -350,6 +373,46 @@ async function route(req, res) {
   if (req.method !== 'POST') return json(res, 405, { error: 'Método indisponível.' });
   if (req.headers.origin !== origin) return json(res, 403, { error: 'Origem inválida.' });
   const data = await body(req);
+  if (path === '/api/campaigns') {
+    const saved=await changeCampaign(pool,account,podcastConfig,data,catalog);
+    if (saved.pending) void runCampaignSync();
+    return json(res,200,saved);
+  }
+  if (path === '/api/sessions/parts') {
+    return json(res,200,await partsRequest(pool,account,data,()=>saveRows(pool,account.id,'recording',recordingRows(account,recordings(account)))));
+  }
+  if (path === '/api/sessions/start') {
+    await enqueueRecording(account,data.id,async item=>{
+      if (serverRecording.running(item.dir) || uploads.has(account.id)) throw new Error('Aguarde a operação em andamento.');
+      if (!panelRuntime(item.meta,account)?.panels) throw new Error('O bot do Discord desta gravação está indisponível.');
+      if (data.resume==='announcement') return;
+      const config=await podcastConfig(account);
+      if (config.missing.length) throw new Error('Confira a configuração do processamento do servidor.');
+      const campaigns=await listCampaigns(pool,account.id);
+      if (campaigns.length && !campaigns.some(c=>!c.closed && c.narrator)) throw new Error('Não há campanhas ativas com narrador.');
+    },{resume:data.resume,at:data.at,announce:serverRecording.retryAnnouncement,
+      async ensurePanel(item) {
+        const m=item.meta;
+        if ((!m.craig&&!m.parts)||m.panelMessageId) return;
+        const runtime=panelRuntime(m,account);
+        const channel=await runtime?.client.channels.fetch(m.noticeChannelId);
+        if(!channel?.isSendable()||channel.guildId!==m.guildId)throw Error('Canal de votação indisponível.');
+        const message=await channel.send({content:'Preparando gravação para votação.',allowedMentions:{parse:[]}});
+        patchRecording(item.dir,{panelMessageId:message.id});
+      } });
+    await saveRows(pool,account.id,'recording',recordingRows(account,[findRecording(account,data.id)]));
+    return json(res,202,{ok:true});
+  }
+  if (path === '/api/sessions/remove') {
+    const result=await sessionRemoval(pool,account,podcastConfig,data,item=>!serverRecording.running(item.dir) && !uploads.has(account.id));
+    return json(res,200,result);
+  }
+  if (path === '/api/sessions/zip') {
+    const result = await exclusive(account,data.id,()=>manageZip(account, data));
+    if (data.action === 'inspect') return json(res, 200, result);
+    await saveRows(pool, account.id, 'recording', recordingRows(account, [findRecording(account,data.id)]));
+    return json(res, 200, {ok:true});
+  }
   if (path === '/api/connectors/save') return json(res, 200, await saveConnector(account, data));
   if (path === '/api/connectors/storage-credential') return json(res, 200, await storageCredential(account, data));
   if (path === '/api/connectors/bot-credential') return json(res, 200, await botCredential(account, data));
@@ -494,12 +557,20 @@ function connectRecordingPanels(runtime) {
 
 const serverRecording = createServerRecordingRunner({
   worker: podcastWorker,
-  prepareArchive: prepareRecording,
-  resolveConfig: podcastConfig,
+  prepareArchive: prepareServerArchive,
+  resolveConfig: async account => {
+    const result=await podcastConfig(account);
+    if (result.value) {
+      const campaigns=await listCampaigns(pool,account.id);
+      if (campaigns.length) result.value.config=overlay(result.value.config,campaigns);
+      if (!Object.keys(result.value.config.campaign_details).length) result.missing.push('campanha ativa');
+    }
+    return result;
+  },
   panelsFor: (meta, account) => panelRuntime(meta, account)?.panels,
   hasActiveRecording,
   cleanupLocal: cleanupRecordingLocalFiles,
-  async announce(meta, announcement, account) {
+  async announce(meta, announcement, account, savePending) {
     const runtime = panelRuntime(meta, account);
     if (!runtime || !Array.isArray(announcement?.parts) || !announcement.parts.length) {
       throw new Error('Anúncio indisponível');
@@ -507,10 +578,11 @@ const serverRecording = createServerRecordingRunner({
     const mentions = Array.isArray(announcement.mentions)
       ? announcement.mentions.filter((item) => typeof item === 'string' && /^\d{17,20}$/.test(item))
       : [];
-    for (const content of announcement.parts) {
+    for (const [index,content] of announcement.parts.entries()) {
       await runtime.client.rest.post(Routes.channelMessages(meta.noticeChannelId), {
         body: { content, allowed_mentions: { parse: [], users: mentions } },
       });
+      savePending({...announcement,parts:announcement.parts.slice(index+1)});
     }
   },
 });
@@ -633,6 +705,7 @@ async function reconcile() {
 }
 
 await migrate();
+await migrateCatalog(pool);
 await migrateConnectorRows();
 // Jobs do Suno que estavam na fila ou rodando viram interrupted; nunca refazem tools/call.
 await recoverSunoJobs();
@@ -655,9 +728,37 @@ async function loop() {
 }
 void loop();
 
+let catalogTimer, storageTimer;
+async function indexSessions() {
+  try {
+    for (const account of recordingAccounts) {
+      await saveRows(pool, account.id, 'recording', recordingRows(account, recordings(account)));
+    }
+  } catch { console.error('Falha ao indexar sessões.'); }
+  finally { if (!closing) catalogTimer = setTimeout(indexSessions, 10000); }
+}
+let syncingCampaigns=false;
+async function runCampaignSync() {
+  if (syncingCampaigns || closing) return;
+  syncingCampaigns=true;
+  try { await reconcileCampaigns(pool,podcastConfig); }
+  catch { console.error('Falha na atualização de campanhas.'); }
+  finally { syncingCampaigns=false; }
+}
+async function indexStorage() {
+  void runCampaignSync();
+  try { await Promise.all([refreshStorage(pool, podcastConfig),refreshVideos(pool)]); }
+  catch { console.error('Falha no inventário de sessões.'); }
+  finally { if (!closing) storageTimer = setTimeout(indexStorage, 60000); }
+}
+catalogTimer = setTimeout(indexSessions, 1500);
+void indexStorage();
+
 function close() {
   closing = true;
   clearTimeout(tick);
+  clearTimeout(catalogTimer);
+  clearTimeout(storageTimer);
   for (const { runtime } of runtimes.values()) runtime.close();
   server.close(() => pool.end().finally(() => process.exit()));
 }
