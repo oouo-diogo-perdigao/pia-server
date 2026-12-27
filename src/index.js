@@ -2,6 +2,7 @@ import { changeCampaign, createCampaign, saveCover, listCampaigns, overlay, reco
 import { refreshVideos } from './session_youtube.js';
 import { partsRequest } from './audio_parts.js';
 import { appendUpload } from './craig_upload.js';
+import { retagEpisodes } from './episode_files.js';
 import { sessionRemoval } from './session_removal.js';
 import { steps, enqueueRecording, exclusive, prepareServerArchive } from './session_actions.js';
 import { manageZip } from './recording_zip.js';
@@ -799,8 +800,16 @@ async function runCampaignSync() {
   catch { console.error('Falha na atualização de campanhas.'); }
   finally { syncingCampaigns=false; }
 }
+let retagging=false;
+async function runRetag() {
+  if (retagging || closing) return;
+  retagging=true;
+  try { if (await retagEpisodes(pool,podcastConfig,{stopped:()=>closing})) void runCampaignSync(); }
+  catch { console.error('Falha ao atualizar os dados dos áudios.'); }
+  finally { retagging=false; }
+}
 async function indexStorage() {
-  void runCampaignSync();
+  void runCampaignSync().then(runRetag);
   try { await Promise.all([refreshStorage(pool, podcastConfig),refreshVideos(pool)]); }
   catch { console.error('Falha no inventário de sessões.'); }
   finally { if (!closing) storageTimer = setTimeout(indexStorage, 60000); }

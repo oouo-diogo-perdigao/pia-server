@@ -1,5 +1,6 @@
 import {execFile} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {correctFiles} from './episode_files.js';
 
 export async function migrateCampaigns(db) {
   await db.query(`
@@ -23,7 +24,10 @@ export async function migrateCampaigns(db) {
       PRIMARY KEY(account_id,audio), FOREIGN KEY(account_id,target) REFERENCES pia_server.campaigns(account_id,rss_key) ON DELETE CASCADE,
       UNIQUE(account_id,target,season,episode)
     );
-    ALTER TABLE pia_server.episode_moves ADD COLUMN IF NOT EXISTS title text;
+    ALTER TABLE pia_server.episode_moves ADD COLUMN IF NOT EXISTS title text,
+      ADD COLUMN IF NOT EXISTS files text NOT NULL DEFAULT 'cast' CHECK (files IN ('cast','names','done')),
+      ADD COLUMN IF NOT EXISTS retag boolean NOT NULL DEFAULT true,
+      ADD COLUMN IF NOT EXISTS bytes bigint;
     ALTER TABLE pia_server.session_sources ADD COLUMN IF NOT EXISTS rss_pending boolean NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS rss_failed boolean NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS rss_checked timestamptz;
@@ -96,7 +100,7 @@ export async function importCampaigns(db,id,storage,config,keys,options={}) {
   }
 }
 
-export function rss(storage,job) {
+export function rss(storage,job,timeout=90000) {
   const url=new URL(storage.endpoint);
   if (url.protocol!=='https:' || url.port || url.username || url.password || url.search || url.hash ||
       url.pathname!=='/' || !/^[a-f0-9]{32}(?:[.]eu|[.]fedramp)?[.]r2[.]cloudflarestorage[.]com$/.test(url.hostname))
@@ -104,7 +108,7 @@ export function rss(storage,job) {
   return new Promise((resolve,reject)=>{
     const failure=()=>reject(new Error('Não foi possível confirmar o RSS no armazenamento.'));
     const child=execFile('python3',[fileURLToPath(new URL('./campaign_rss.py',import.meta.url))],
-      {timeout:90000,maxBuffer:8000000,env:{PATH:process.env.PATH}},(error,out)=>{
+      {timeout,maxBuffer:8000000,env:{PATH:process.env.PATH}},(error,out)=>{
         if (error) return failure();
         try {
           const result=JSON.parse(out);
@@ -251,11 +255,12 @@ export async function changeCampaign(pool,account,resolveConfig,request,readCata
         return s.links?.MP3!==audio && s.campaignKey===target && parts && +parts[1]===season && +parts[2]===episode;
       })) throw new Error('Já existe um episódio com esse número na campanha de destino.');
       const {item}=await rss(storage,{action:'check',source:current.rss_key,target,audio,season,episode,title:title?.trim()});
-      await db.query(`INSERT INTO pia_server.episode_moves AS m(account_id,audio,target,season,episode,origins,item,title)
-        VALUES($1,$2,$3,$4,$5,ARRAY[$6::text],$7,$8)
+      await db.query(`INSERT INTO pia_server.episode_moves AS m(account_id,audio,target,season,episode,origins,item,title,files)
+        VALUES($1,$2,$3,$4,$5,ARRAY[$6::text],$7,$8,$9)
         ON CONFLICT(account_id,audio) DO UPDATE SET target=excluded.target,season=excluded.season,episode=excluded.episode,
-        origins=ARRAY(SELECT DISTINCT unnest(m.origins||excluded.origins)),item=excluded.item,title=coalesce(excluded.title,m.title),updated_at=now()`,
-        [id,audio,target,season,episode,current.rss_key,item,title?.trim()||null]);
+        origins=ARRAY(SELECT DISTINCT unnest(m.origins||excluded.origins)),item=excluded.item,title=coalesce(excluded.title,m.title),
+        files=CASE WHEN m.files='cast' THEN 'cast' ELSE excluded.files END,retag=true,bytes=NULL,updated_at=now()`,
+        [id,audio,target,season,episode,current.rss_key,item,title?.trim()||null,request.action==='move'?'cast':'names']);
       await db.query('UPDATE pia_server.campaigns SET page=NULL WHERE account_id=$1 AND rss_key=ANY($2::text[])',[id,[current.rss_key,target]]);
       pending=true;
     } else throw new Error('Ação inválida.');
@@ -265,7 +270,7 @@ export async function changeCampaign(pool,account,resolveConfig,request,readCata
 }
 
 export async function listMoves(db,id) {
-  return (await db.query('SELECT audio,target,season,episode,origins,item,title FROM pia_server.episode_moves WHERE account_id=$1 ORDER BY updated_at',[id])).rows;
+  return (await db.query('SELECT audio,target,season,episode,origins,item,title,bytes FROM pia_server.episode_moves WHERE account_id=$1 ORDER BY updated_at',[id])).rows;
 }
 
 // Cria feeds e páginas que faltam, reaplica as edições de campanha e os episódios movidos.
@@ -278,12 +283,18 @@ export async function applyCampaigns(db,id,storage,pages) {
 }
 
 export async function syncCampaigns(pool,account,resolveConfig,pages) {
-  return locked(pool,account,resolveConfig,(db,source,storage)=>applyCampaigns(db,account.id,storage,pages && ((...args)=>pages(account,...args))));
+  return locked(pool,account,resolveConfig,async(db,source,storage)=>{
+    await correctFiles(db,account.id,storage);
+    await applyCampaigns(db,account.id,storage,pages && ((...args)=>pages(account,...args)));
+  });
 }
 
 export async function reconcileCampaigns(pool,resolveConfig,pages) {
   const {rows}=await pool.query(`SELECT a.* FROM pia_server.accounts a JOIN pia_server.session_sources s ON a.id=s.account_id
-    WHERE (s.rss_pending OR s.rss_failed OR s.rss_checked IS NULL OR s.rss_checked<now()-interval '15 minutes')
+    WHERE (s.rss_pending OR s.rss_failed OR s.rss_checked IS NULL OR s.rss_checked<now()-interval '15 minutes'
+      -- Publicar um episódio refaz o feed pelos arquivos. As edições voltam logo em seguida.
+      OR EXISTS(SELECT 1 FROM pia_server.session_catalog c WHERE c.account_id=a.id AND c.source='recording'
+        AND (c.details->>'publishedAt')::timestamptz>s.rss_checked))
       AND (EXISTS(SELECT 1 FROM pia_server.episode_moves WHERE account_id=a.id) OR
            EXISTS(SELECT 1 FROM pia_server.campaigns WHERE account_id=a.id AND (edited OR (page IS NULL AND NOT closed))))`);
   for (const account of rows) {
