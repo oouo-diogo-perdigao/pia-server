@@ -133,7 +133,7 @@ function publicationFields(meta) {
   }
   if (publication?.status === 'failed') {
     return { title: 'Não foi possível publicar a sessão.', color: 0xed4245, fields: [{
-      name: 'Publicação', value: 'O nome escolhido foi preservado. Verifique a configuração de publicação e consulte os registros.',
+      name: 'Publicação', value: 'O nome escolhido foi preservado. '+(meta.failures?.at(-1)?.reason || 'Confira o RSS antes de reenviar.'),
     }] };
   }
   return { title: 'Publicando sessão…', color: 0x5865f2, fields: [] };
@@ -157,7 +157,7 @@ export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = orig
   // Layout em grade de 3 colunas: Canal | Iniciada por | Encerrada por; Início | Duração total.
   const fields = [
     { name: 'Canal', value: meta.channelId ? '<#' + meta.channelId + '>' : 'Não informado', inline: true },
-    { name: 'Iniciada por', value: meta.requester ? '<@' + meta.requester + '>' : 'Autorecord', inline: true },
+    { name: 'Iniciada por', value: meta.craig?'Importação do Craig':meta.parts?'Junção de gravações':meta.requester ? '<@' + meta.requester + '>' : 'Autorecord', inline: true },
   ];
   if (!active) fields.push({ name: 'Encerrada por', value: meta.stoppedBy ? actor(meta.stoppedBy) : 'Não informado', inline: true });
   fields.push({ name: 'Início', value: Number.isFinite(Date.parse(meta.startedAt)) ? timestamp(meta.startedAt) : 'Não informado', inline: true });
@@ -236,7 +236,7 @@ export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = orig
       const missing = processing.missingConfig;
       fields.push({ name: 'Processamento', value: Array.isArray(missing) && missing.length ?
         'Para processar no servidor, configure ' + missing.join(' e ') + '.' :
-        'Não foi possível concluir o processamento. Consulte os detalhes e tente novamente quando a opção estiver disponível.' });
+        meta.failures?.at(-1)?.reason || 'Não foi possível concluir o processamento. Consulte os detalhes e tente novamente quando a opção estiver disponível.' });
     }
     if (processing.status === 'skipped') {
       title = 'Gravação abaixo da duração mínima';

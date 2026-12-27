@@ -1,3 +1,4 @@
+import { describe } from './podcast_diagnostics.js';
 import { editWindowMs } from './recording_panel.js';
 import { audacityProject, recordingFolder, recordingTracks } from './recording_format.js';
 import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -101,7 +102,7 @@ function archivePath(dir, name) {
 }
 
 export function recordingLocalFiles(dir, meta) {
-  const files = [archivePath(dir, meta.name), join(dir, 'pia.aup')];
+  const files = [archivePath(dir, meta.normalizedName),archivePath(dir, meta.name), join(dir, 'pia.aup')];
   const tracks = Array.isArray(meta.tracks) ? meta.tracks : [];
   for (const { id, filename } of recordingTracks({ ...meta, tracks })) {
     if (snowflake.test(id)) files.push(join(dir, id + '.pcm'), join(dir, 'pia_data', filename));
@@ -165,8 +166,10 @@ async function buildArchive(account, dir, meta) {
 export async function processRecording(account, { dir, meta }, { preserveLocal = false } = {}) {
   meta = recordingDriveTarget(account, meta);
   const persist = () => patchRecording(dir, { driveId: meta.driveId });
+  let stage='Preparar ZIP';
   try {
     const { archive } = await prepareRecording(account, { dir, meta });
+    stage='Envio ao Drive';
     await uploadRecording(account, archive, meta, persist);
     const fresh = patchRecording(dir, {
       state: 'uploaded', folderId: meta.folderId, driveAccount: meta.driveAccount ?? null, retryAt: null, lastError: null,
@@ -174,11 +177,12 @@ export async function processRecording(account, { dir, meta }, { preserveLocal =
     });
     meta.state = 'uploaded';
     if (!preserveLocal && !needsLocalArchive(fresh)) cleanupRecordingLocalFiles(dir, fresh);
-  } catch {
+  } catch (error) {
     if (meta.state === 'uploaded') return;
     meta.attempts = (meta.attempts || 0) + 1;
-    meta.lastError = 'Falha ao preparar ou enviar ao Drive. Os arquivos locais foram preservados.';
+    const entry=describe(error,stage,new Date().toISOString());
+    meta.lastError = entry.reason+' Os arquivos locais foram preservados.';
     meta.retryAt = Date.now() + Math.min(3600000, 30000 * 2 ** Math.min(meta.attempts - 1, 7));
-    patchRecording(dir, { attempts: meta.attempts, lastError: meta.lastError, retryAt: meta.retryAt });
+    patchRecording(dir, { failures:[...(meta.failures||[]).slice(-9),entry], attempts: meta.attempts, lastError: meta.lastError, retryAt: meta.retryAt });
   }
 }

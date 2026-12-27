@@ -55,6 +55,127 @@
   </aside>
   <header class="pane-header"><h2 id="page-title"></h2></header>
   <div class="content">
+  <section id="catalog" data-page="recordings" aria-labelledby="catalog-title">
+    <div class="processed-sessions-header">
+      <h2 id="catalog-title">Catálogo de sessões</h2>
+      <div><button type="button" id="catalog-edit" disabled>Gerenciar campanhas</button>
+      <button type="button" id="catalog-update">Atualizar catálogo</button>
+      <button type="button" id="catalog-scan">Buscar ZIPs do Craig</button>
+      <button type="button" id="catalog-join" disabled>Unir gravações (0)</button></div><p role="status" id="catalog-parts-status" hidden></p>
+
+    </div>
+    <label class="catalog-toggle"><input type="checkbox" id="catalog-closed"> Mostrar campanhas finalizadas</label>
+    <nav id="catalog-tabs" aria-label="Campanhas e arquivos"></nav>
+    <div id="catalog-resources"></div>
+    <div class="catalog-tools">
+      <label>Buscar<input type="search" id="catalog-search" placeholder="Título, campanha ou S01E03"></label>
+      <label>Temporada<select id="catalog-season"><option value="">Todas</option></select></label>
+      <label>Material<select id="catalog-material"><option value="">Todos</option></select></label>
+      <label>Situação<select id="catalog-status"><option value="">Todas</option></select></label>
+    </div>
+    <p id="catalog-notice" role="status" hidden></p>
+    <p id="catalog-info" role="status">Consultando acervo…</p>
+    <p id="catalog-warning" role="alert" hidden></p>
+    <div class="catalog-scroll" tabindex="0" role="region" aria-label="Tabela de sessões">
+      <table id="catalog-table" aria-label="Sessões e arquivos">
+        <thead><tr><th scope="col">Data</th><th scope="col">Sessão</th><th scope="col">Situação</th>
+          <th scope="col">Duração</th><th scope="col">Participantes</th>
+          <th scope="col">Materiais</th><th scope="col">Ações</th>
+        </tr></thead>
+        <tbody id="catalog-list"></tbody>
+      </table>
+    </div>
+    <dialog id="catalog-editor" class="campaign-modal" aria-labelledby="catalog-edit-heading">
+      <form id="catalog-edit-form">
+        <h3 id="catalog-edit-heading">Gerenciar campanhas</h3>
+        <label>Campanha<select id="catalog-choice" required></select></label>
+        <div class="campaign-fields">
+          <label>Nome no catálogo<input id="catalog-name" required maxlength="250"></label>
+          <label>Título do podcast<input id="catalog-title-input" required maxlength="300"></label>
+          <label>Autor<input id="catalog-author" required maxlength="300"></label>
+          <label>Narrador<input id="catalog-narrator" maxlength="120"></label>
+        </div>
+        <label>Descrição do podcast · iTunes summary<textarea id="catalog-description" required maxlength="10000" rows="4"></textarea></label>
+        <label>Link do podcast<input type="url" id="catalog-link" maxlength="2000"></label>
+        <div class="campaign-flags">
+          <label><input type="checkbox" id="catalog-ended"> Campanha finalizada</label>
+          <label><input type="checkbox" id="catalog-explicit"> Conteúdo explícito</label>
+        </div>
+        <fieldset><legend>Jogadores e personagens</legend>
+          <div id="catalog-players"></div>
+          <button type="button" id="catalog-add-player">Adicionar jogador</button>
+        </fieldset>
+        <p>O título, a descrição, o autor, o link e a classificação são publicados no RSS. Campanhas finalizadas ficam fora da identificação automática.</p>
+        <p id="catalog-edit-error" role="alert"></p>
+        <div class="campaign-actions"><button type="button" id="catalog-edit-close">Cancelar</button>
+          <button type="submit" id="catalog-edit-save">Salvar campanha</button></div>
+      </form>
+    </dialog>
+    <dialog id="catalog-mover" class="campaign-modal" aria-labelledby="catalog-move-heading">
+      <form id="catalog-move-form">
+        <h3 id="catalog-move-heading">Mover episódio</h3>
+        <strong id="catalog-moving"></strong>
+        <label id="catalog-episode-label" hidden>Nome do episódio<input id="catalog-episode-title" maxlength="300"></label>
+        <label id="catalog-destination-label">Campanha de destino<select id="catalog-destination" required></select></label>
+        <div class="campaign-fields">
+          <label>Temporada<input type="number" min="1" max="999" id="catalog-new-season" required></label>
+          <label>Episódio<input type="number" min="1" max="999" id="catalog-new-episode" required></label>
+        </div>
+        <p id="catalog-suggestion" role="status"></p>
+        <p id="catalog-move-explanation">Ao confirmar, o episódio sai do RSS de origem e entra no RSS de destino. O áudio, os arquivos, os links e o identificador original serão preservados.</p>
+        <p id="catalog-move-error" role="alert"></p>
+        <div class="campaign-actions"><button type="button" id="catalog-move-close">Cancelar</button>
+          <button type="submit" id="catalog-move-save">Mover e atualizar feeds</button></div>
+      </form>
+    </dialog>
+    <dialog id="catalog-session" class="campaign-modal" aria-labelledby="catalog-session-heading">
+      <form id="catalog-session-form">
+        <h3 id="catalog-session-heading"></h3>
+        <strong id="catalog-session-name"></strong>
+        <p id="catalog-session-info" role="status"></p>
+        <ul id="catalog-session-files"></ul>
+        <label id="catalog-session-verify" hidden>Digite exatamente o nome da sessão mostrado acima
+          <input id="catalog-session-typed" autocomplete="off" spellcheck="false">
+        </label>
+        <p id="catalog-session-error" role="alert"></p>
+        <div class="campaign-actions"><button type="button" id="catalog-session-close">Cancelar</button>
+        <button type="submit" id="catalog-session-submit" disabled>Confirmar</button></div>
+      </form>
+    </dialog>
+    <dialog id="catalog-join-dialog" aria-labelledby="catalog-join-heading">
+      <h3 id="catalog-join-heading">Unir gravações</h3>
+      <p>Confira a ordem. O novo ZIP será salvo no Drive, sem alterar os originais ou iniciar a publicação.</p>
+      <ol id="catalog-join-list"></ol>
+      <label>Nome da sessão <input maxlength="120" id="catalog-join-title"></label>
+      <label>Intervalos <select id="catalog-join-mode">
+        <option value="clock">Preservar horários e pausas reais</option>
+        <option value="continuous">Emendar na ordem acima, sem intervalo</option>
+      </select></label>
+      <p id="catalog-join-warning" role="status"></p>
+      <button type="button" id="catalog-join-close">Cancelar</button>
+      <button type="button" id="catalog-join-save">Criar ZIP unido</button>
+    </dialog>
+    <dialog id="catalog-log"  aria-labelledby="catalog-log-title">
+      <h3 id="catalog-log-title">Histórico de falhas</h3>
+      <p id="catalog-log-name"></p>
+      <div id="catalog-log-entries"></div>
+      <form method="dialog"><button>Fechar</button></form>
+    </dialog>
+    <dialog id="catalog-dialog" aria-labelledby="catalog-dialog-title">
+      <h3 id="catalog-dialog-title">Gerenciar ZIP no Google Drive</h3>
+      <p id="catalog-file"></p><p id="catalog-action-info" role="status"></p>
+      <label id="catalog-verify" hidden>Digite exatamente o nome da sessão para confirmar <strong id="catalog-zip-name"></strong>
+        <input id="catalog-typed" autocomplete="off" spellcheck="false">
+      </label>
+      <div><button type="button" id="catalog-cancel">Fechar</button>
+      <button type="button" id="catalog-confirm" hidden></button></div>
+    </dialog>
+    <div class="catalog-nav">
+      <button type="button" id="catalog-prev">Anterior</button>
+      <span id="catalog-page"></span>
+      <button type="button" id="catalog-next">Próxima</button>
+    </div>
+  </section>
   <section id="recordings-processing" data-page="recordings">
     <h2>Processamento das gravações</h2>
     <p id="processing-loading" role="status" aria-live="polite">Carregando plano e configuração…</p>
@@ -251,4 +372,5 @@
   </div>
 </main>
 <script type="module" src="/ui.js"></script>
+<script type="module" src="/catalog.js"></script>
 </html>

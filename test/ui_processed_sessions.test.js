@@ -116,7 +116,7 @@ async function openWorkspace(testContext, getStatus, initialHash = '#recordings'
 test('CA-09: mantém Pro e histórico em Gravações e preserva um único diálogo completo em Discord', () => {
   const pages = [...html.matchAll(/<section\b[^>]*\bdata-page="recordings"[^>]*>/g)];
   assert.deepEqual(pages.map(([tag]) => tag.match(/\bid="([^"]+)"/)?.[1]), [
-    'recordings-processing', 'processed-sessions',
+    'catalog', 'recordings-processing', 'processed-sessions',
   ]);
   assert.match(html, /<button id="refresh" type="button">Atualizar<\/button>/);
   assert.match(html, /id="processed-sessions-empty"[^>]*hidden>Nenhuma sessão processada até o momento\./);

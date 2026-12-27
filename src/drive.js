@@ -37,7 +37,7 @@ export async function createFolder(account) {
   return driveJSON(response);
 }
 
-async function recordingAccess(account, identity) {
+export async function recordingAccess(account, identity) {
   if (!identity || identity === 'server-google-primary') return access(account);
   const { accessToken } = await import('./connectors.js');
   const { token } = await accessToken(account, 'google', identity);

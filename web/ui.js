@@ -617,7 +617,7 @@ async function showDiscordFolderPath(card) {
 function recordingStatus(item) {
   if (item.state === 'recording') return 'Gravação em andamento';
   if (item.lastError || item.error || item.processing?.status === 'failed' || item.publication?.status === 'failed') {
-    return 'Falha no envio ou processamento';
+    return item.failure?.reason || 'Falha no envio ou processamento';
   }
   if (item.processing?.status === 'processing' || item.publication?.status === 'publishing') return 'Processando';
   if (item.state === 'empty' || item.processing?.status === 'skipped') return 'Sem áudio para processar';
