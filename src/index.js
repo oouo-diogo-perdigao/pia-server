@@ -2,6 +2,7 @@ import { changeCampaign, createCampaign, saveCover, listCampaigns, overlay, reco
 import { refreshVideos } from './session_youtube.js';
 import { partsRequest } from './audio_parts.js';
 import { appendUpload } from './craig_upload.js';
+import { createLegacySessions } from './legacy_sessions.js';
 import { retagEpisodes } from './episode_files.js';
 import { sessionRemoval } from './session_removal.js';
 import { steps, enqueueRecording, exclusive, prepareServerArchive } from './session_actions.js';
@@ -183,7 +184,7 @@ async function route(req, res) {
   if (path.startsWith('/device/') || path === '/mcp' || path === '/health') {
     res.setHeader('X-PIA-Protocol', '1');
   }
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://*.googleusercontent.com https://rpgsv2.travelrpg.com; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://*.googleusercontent.com https://rpgsv2.travelrpg.com; media-src data:; frame-ancestors 'none'; base-uri 'none'");
   if (req.method === 'GET' && path === '/health') return json(res, 200, { ok: true, googleLogin: oauthReady() });
   const publicPage = publicResponse(req.method, path, publicFiles);
   if (publicPage) return sendPublic(res, publicPage);
@@ -390,6 +391,8 @@ async function route(req, res) {
     return json(res, 200, { ...await listSettings(pool, account.id, () => profilePodcastConfig(account)),
       accounts: await storageAccounts(account) });
   if (req.method === 'GET' && path === '/api/podcast/taverns') return json(res, 200, await tavernsChannels(account));
+  if (req.method === 'GET' && path === '/api/podcast/voices')
+    return json(res, 200, await legacySessions.detail(account, url.searchParams.get('id')));
   if (req.method === 'GET' && path === '/api/podcast/feeds') return json(res, 200, feedState(account));
   if (req.method === 'GET' && path === '/api/devices') return json(res, 200, await devices(account));
   if (req.method === 'GET' && path === '/api/secretary') return json(res, 200, await preferences(account));
@@ -415,6 +418,7 @@ async function route(req, res) {
   }
   if (path === '/api/podcast/people') return json(res, 200, await savePeople(pool, account.id, data));
   if (path === '/api/podcast/settings') return json(res, 200, await saveSettings(pool, account, data));
+  if (path === '/api/podcast/voices') return json(res, 200, await legacySessions.change(account, data));
   if (path === '/api/podcast/feeds') {
     await feedRebuilder.start(account);
     return json(res, 200, feedState(account));
@@ -641,6 +645,17 @@ const serverRecording = createServerRecordingRunner({
     });
   },
 });
+const legacySessions = createLegacySessions({ pool, readCatalog: catalog, listCampaigns, profileConfig: profilePodcastConfig,
+  resolveConfig: processingConfig, exclusive: serverRecording.exclusive, busy: hasActiveRecording,
+  // O RSS passa a citar a transcrição e a página da campanha recebe o texto.
+  async published(account, audio) {
+    try { await feedRebuilder.start(account, audio.slice(0, audio.lastIndexOf('/'))); }
+    catch {
+      await pool.query('UPDATE pia_server.campaigns SET page=NULL WHERE account_id=$1 AND rss_key=$2',
+        [account.id, audio.slice(0, audio.lastIndexOf('/')) + '/rss.xml']);
+      await pool.query('UPDATE pia_server.session_sources SET rss_pending=true WHERE account_id=$1', [account.id]);
+    }
+  } });
 async function reconcile() {
   const { rows: links } = await pool.query('SELECT * FROM pia_server.discord_guild_links');
   const { rows: bots } = await pool.query('SELECT * FROM pia_server.discord_bots');
@@ -779,7 +794,7 @@ server.listen(Number(process.env.PORT || 8787), '0.0.0.0');
 async function loop() {
   try { await reconcile(); }
   catch { console.error('Falha ao atualizar o estado do serviço.'); }
-  finally { if (!closing) tick = setTimeout(loop, 5000); }
+  finally { if (!closing) { void legacySessions.tick(); tick = setTimeout(loop, 5000); } }
 }
 void loop();
 

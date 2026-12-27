@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Em Gravações, Separar falas processa sessões antigas que só têm o áudio integral. Você ouve um trecho de cada voz, confirma quem é, revisa o resumo e a transcrição e só então publica SRT, VTT, TXT e resumo. O MP3 não muda.
+- Em Separar falas, a PIA pode guardar a voz de quem concordou para sugerir os nomes nos próximos episódios. Cada voz pode ser apagada na mesma janela.
+- Política de Privacidade 2.0: podcast das sessões, e-mail da conta público no RSS e perfis de voz com consentimento.
 - A perda de conexão com o PostgreSQL, como em um reinício do banco, não derruba mais o servidor. Ele reconecta na consulta seguinte.
 - Em Gravações, Jogadores e nicks liga cada jogador aos usuários e ao ID do Discord, sem depender da PIA do computador.
 - Em Gravações, Enviar ZIP do Craig transforma um arquivo do computador em uma sessão pronta para processar.
