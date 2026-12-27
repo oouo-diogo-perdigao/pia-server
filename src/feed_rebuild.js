@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { applyCampaigns, locked } from './campaigns.js';
+import { applyCampaigns, listCampaigns, listMoves, locked } from './campaigns.js';
 
 function python({ command, cwd, env }, job) {
   return new Promise((resolve, reject) => {
@@ -17,6 +17,27 @@ function python({ command, cwd, env }, job) {
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+const table = c => ({ Campanha: c.name, title: c.title, description: c.description, author: c.author, link: c.link,
+  players: c.players, explicit: c.explicit, closed: c.closed, rss_key: c.rss_key });
+const savePage = (db, id, key, page) =>
+  db.query('UPDATE pia_server.campaigns SET page=$3 WHERE account_id=$1 AND rss_key=$2', [id, key, page]);
+
+// Feed vazio e página das campanhas ativas, e das finalizadas que têm episódio movido.
+export function createPages({ resolveConfig, worker, run = job => python(worker, job) }) {
+  return async (account, db, id, storage, moves) => {
+    const config = (await resolveConfig(account)).value?.config;
+    if (!config?.publication?.brand) return;
+    const involved = new Set(moves.flatMap(m => [m.target, ...m.origins]));
+    const { rows } = await db.query('SELECT rss_key,page FROM pia_server.campaigns WHERE account_id=$1', [id]);
+    const versions = new Map(rows.map(row => [row.rss_key, row.page]));
+    const items = (await listCampaigns(db, id)).filter(c => involved.has(c.rss_key) || (!c.closed && !versions.get(c.rss_key)))
+      .map(c => ({ table: table(c), page: versions.get(c.rss_key) }));
+    if (!items.length) return;
+    const { pages } = await run({ action: 'pages', config, storage, items, moves });
+    for (const [key, page] of Object.entries(pages)) if (page !== versions.get(key)) await savePage(db, id, key, page);
+  };
+}
+
 // Uma campanha por vez, em segundo plano. O estado fica em memória e serve só para acompanhar na tela.
 export function createFeedRebuilder({ pool, resolveConfig, publishing, worker, run = job => python(worker, job), retryMs = 5000 }) {
   const jobs = new Map();
@@ -25,7 +46,9 @@ export function createFeedRebuilder({ pool, resolveConfig, publishing, worker, r
     for (let attempt = 1; ; attempt++) {
       try {
         return await locked(pool, account, resolveConfig, async (db, source, storage) => {
-          const { changed } = await run({ config, storage, folder: table.rss_key.slice(0, -'/rss.xml'.length) });
+          const { changed, page } = await run({ action: 'rebuild', config, storage, moves: await listMoves(db, account.id),
+            folder: table.rss_key.slice(0, -'/rss.xml'.length) });
+          await savePage(db, account.id, table.rss_key, page);
           await applyCampaigns(db, account.id, storage);
           return changed;
         });

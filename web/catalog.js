@@ -244,20 +244,25 @@ function drawTabs() {
 }
 
 function resources(rows) {
+  // O mesmo endereço pode vir com espaços ou codificado. Cada campanha mostra um link de cada tipo.
   const shared = new Map();
-  for (const row of rows) {
-    for (const key of ['RSS','Transcrições gerais']) {
-      const url = row.links?.[key];
-      if (!url || shared.has(url)) continue;
-      const a = link(key,url);
-      if (a) shared.set(url,{a,campaign:row.campaign || 'Outros'});
-    }
+  const add=(campaign,key,url)=>{
+    const id=campaign+'\n'+key;
+    const a=url && !shared.has(id) && link(key,url);
+    if (a) shared.set(id,{a,campaign});
+  };
+  const visible=new Set(rows.map(row=>row.campaignKey));
+  for (const c of campaignList) {
+    if (!visible.has(c.rss_key) && tab!=='campaign:'+c.name) continue;
+    add(c.name,'RSS',c.rss);
+    add(c.name,'Transcrições gerais',c.transcripts);
   }
+  for (const row of rows) for (const key of ['RSS','Transcrições gerais']) add(row.campaign || 'Outros',key,row.links?.[key]);
   const groups = new Map();
   for (const {campaign,a} of shared.values()) {
     if (!groups.has(campaign)) {
       const group=node('div');
-      group.append(campaignArt(rows.find(row=>row.campaign===campaign) || {campaign}));
+      group.append(campaignArt(rows.find(row=>row.campaign===campaign) || {campaign,cover:campaignList.find(c=>c.name===campaign)?.cover}));
       groups.set(campaign,group);
     }
     groups.get(campaign).append(a);
@@ -438,16 +443,24 @@ function campaignOptions(select,rows) {
   select.replaceChildren(...rows.map(c=>new Option(c.name+(c.closed?' · Finalizada':''),c.rss_key)));
 }
 
+let registered=[];
+function personOptions(select,value,empty) {
+  const known=registered.includes(value) || !value;
+  select.replaceChildren(new Option(empty,''),...registered.map(name=>new Option(name,name)),
+    ...(known?[]:[new Option(value+' (não cadastrado)',value)]));
+  select.value=value;
+}
 function playerLine(player='',character='') {
   const row=node('div','','player-line');
-  for (const [label,value,limit] of [['Jogador',player,120],['Personagem',character,300]]) {
-    const input=node('input');
-    input.required=true;
-    input.maxLength=limit;
-    input.placeholder=label;
-    input.setAttribute('aria-label',label);
-    input.value=value;
-    row.append(input);
+  const select=node('select'), input=node('input');
+  personOptions(select,player,'Escolha o jogador');
+  input.maxLength=300;
+  input.placeholder='Personagem';
+  input.value=character;
+  for (const [field,label] of [[select,'Jogador'],[input,'Personagem']]) {
+    field.required=true;
+    field.setAttribute('aria-label',label);
+    row.append(field);
   }
   const remove=node('button','Remover');
   remove.type='button';
@@ -495,8 +508,9 @@ async function sendCover(key) {
 }
 function fillEditor() {
   editing=campaignList.find(c=>c.rss_key===choice.value) || blankCampaign;
-  for (const key of ['name','title','description','link','author','narrator'])
+  for (const key of ['name','title','description','link','author'])
     el(key==='title'?'title-input':key).value=editing[key];
+  personOptions(el('narrator'),editing.narrator,'Sem narrador');
   el('ended').checked=editing.closed;
   el('explicit').checked=editing.explicit;
   el('players').replaceChildren();
@@ -513,7 +527,19 @@ el('edit').onclick=()=>{
   choice.value=(current || campaignList[0])?.rss_key || '';
   fillEditor();
   editor.showModal();
+  void loadRegistered();
 };
+async function loadRegistered() {
+  const info=el('players-info');
+  try {
+    const {people}=await peopleRequest({cache:'no-store'});
+    registered=people.map(p=>p.name);
+    info.textContent=registered.length?'Falta alguém? Cadastre em Jogadores e nicks.':'Cadastre os jogadores em Jogadores e nicks para escolher aqui.';
+  } catch (error) { info.textContent=error.message; }
+  // Mantém o que já foi escolhido enquanto a lista carregava.
+  personOptions(el('narrator'),el('narrator').value,'Sem narrador');
+  for (const row of el('players').children) personOptions(row.children[0],row.children[0].value,'Escolha o jogador');
+}
 choice.onchange=fillEditor;
 el('cover-pick').onclick=()=>el('cover-file').click();
 el('cover-file').onchange=async()=>{
@@ -610,7 +636,7 @@ async function submitChange(kind,body) {
     for (const field of ['search','season','material','status']) el(field).value='';
     page=0;
     version=undefined;
-    notice(data.pending?'Alteração salva. Atualizando os feeds…':body.action==='create'?'Campanha criada. O RSS nasce com o primeiro episódio.':'Campanha salva.',data.pending);
+    notice(body.action==='create'?'Campanha criada. Gerando o feed e a página de transcrições…':data.pending?'Alteração salva. Atualizando os feeds…':'Campanha salva.',data.pending);
     await load();
   } catch (e) { error.textContent=e.message; }
   finally {

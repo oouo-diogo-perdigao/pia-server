@@ -97,7 +97,7 @@
           <label>Nome no catálogo<input id="catalog-name" required maxlength="250"></label>
           <label>Título do podcast<input id="catalog-title-input" required maxlength="300"></label>
           <label>Autor<input id="catalog-author" required maxlength="300"></label>
-          <label>Narrador<input id="catalog-narrator" maxlength="120"></label>
+          <label>Narrador<select id="catalog-narrator"></select></label>
         </div>
         <label>Descrição do podcast · iTunes summary<textarea id="catalog-description" required maxlength="10000" rows="4"></textarea></label>
         <label>Link do podcast<input type="url" id="catalog-link" maxlength="2000"></label>
@@ -113,6 +113,7 @@
         </fieldset>
         <fieldset><legend>Jogadores e personagens</legend>
           <div id="catalog-players"></div>
+          <p id="catalog-players-info" role="status"></p>
           <button type="button" id="catalog-add-player">Adicionar jogador</button>
         </fieldset>
         <p>O título, a descrição, o autor, o link e a classificação são publicados no RSS. Campanhas finalizadas ficam fora da identificação automática. Se o narrador tiver mais de uma campanha ativa, o bot pergunta no Discord qual é a mesa.</p>
