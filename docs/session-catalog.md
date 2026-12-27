@@ -34,6 +34,8 @@ Publique primeiro o worker do pia-podcast com esse suporte e depois a PIA. O wor
 
 A versão catalog-aa48287-v16 e as anteriores recriam o índice único campaign_narrator ao iniciar. Antes de voltar para elas, deixe no máximo uma campanha ativa por narrador, ou a PIA não inicia.
 
+Em Gerenciar campanhas, a opção + Nova campanha cria o cadastro. A pasta no armazenamento usa o nome inicial e não muda depois. O RSS nasce com o primeiro episódio, e até lá as edições ficam só no cadastro. A capa é cortada em quadrado no navegador e enviada como cover.jpg por POST /api/campaigns/cover. A imagem anterior fica em cover-anterior.jpg. Aplicativos de podcast podem demorar a mostrar a troca, porque o endereço da imagem é o mesmo.
+
 ## Jogadores e nicks
 
 Em Gravações, Jogadores e nicks liga o nome real aos usuários do Discord e ao ID usado nas menções. O nome precisa ser igual ao da campanha. GET e POST /api/podcast/people usam pia_server.podcast_people, com controle de revisão. Enquanto a conta não salvar pela web, valem nomes_reais e discord_users do perfil enviado pelo desktop. Depois do primeiro salvamento, a tabela substitui os dois campos e edições feitas no desktop deixam de valer no servidor. Inclua a tabela no backup do esquema.

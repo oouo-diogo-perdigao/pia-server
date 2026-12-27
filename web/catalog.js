@@ -306,7 +306,7 @@ el('closed').onchange=()=>{
 function refresh() {
   for(const id of chosen)if(!allSessions.some(r=>r.recordingId===id&&r.joinable))chosen.delete(id);
   selectionCount();
-  el('edit').disabled=!campaignList.length;
+  el('edit').disabled=!source;
   sessions=allSessions.filter(row=>el('closed').checked || !row.closed);
   options('status',distinct(sessions.map(r=>r.status)));
   options('season',distinct(sessions.map(season)));
@@ -456,25 +456,78 @@ function playerLine(player='',character='') {
   el('players').append(row);
 }
 
+const blankCampaign={name:'',title:'',description:'',link:'',author:'',narrator:'',closed:false,explicit:false,players:{'':''}};
+const coverHint='Imagem quadrada, de preferência com 1400 a 3000 pixels. Outras proporções são cortadas no centro.';
+let coverBlob;
+function resetCover() {
+  coverBlob=undefined;
+  el('cover-preview').hidden=true;
+  el('cover-info').textContent=(editing.cover?'A capa atual será mantida. ':'Esta campanha ainda não tem capa. ')+coverHint;
+}
+async function readCover(file) {
+  let bitmap;
+  try { bitmap=await createImageBitmap(file); } catch { throw new Error('Não foi possível ler essa imagem. Use JPG, PNG ou WebP.'); }
+  const side=Math.min(bitmap.width,bitmap.height);
+  if (side<300) throw new Error('A imagem é pequena demais. Use pelo menos 300 × 300 pixels.');
+  const draw=(canvas,size)=>{
+    canvas.width=canvas.height=size;
+    const context=canvas.getContext('2d');
+    context.fillStyle='#fff';
+    context.fillRect(0,0,size,size);
+    context.drawImage(bitmap,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side,0,0,size,size);
+  };
+  const canvas=node('canvas');
+  draw(canvas,Math.min(3000,Math.max(1400,side)));
+  for (const quality of [.9,.8,.65]) {
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
+    if (blob && blob.size<=5000000) {
+      draw(el('cover-preview'),140);
+      return blob;
+    }
+  }
+  throw new Error('A imagem ficou grande demais. Escolha outra.');
+}
+async function sendCover(key) {
+  const response=await fetch('/api/campaigns/cover?key='+encodeURIComponent(key),
+    {method:'POST',headers:{'Content-Type':'image/jpeg'},body:coverBlob});
+  const data=await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error('A campanha foi salva, mas a capa não. '+(data.error||'Tente enviar a imagem de novo.'));
+}
 function fillEditor() {
-  editing=campaignList.find(c=>c.rss_key===choice.value);
+  editing=campaignList.find(c=>c.rss_key===choice.value) || blankCampaign;
   for (const key of ['name','title','description','link','author','narrator'])
     el(key==='title'?'title-input':key).value=editing[key];
   el('ended').checked=editing.closed;
   el('explicit').checked=editing.explicit;
   el('players').replaceChildren();
   for (const [name,character] of Object.entries(editing.players)) playerLine(name,character);
+  el('edit-save').textContent=editing===blankCampaign?'Criar campanha':'Salvar campanha';
+  resetCover();
   el('edit-error').textContent='';
 }
 
 el('edit').onclick=()=>{
   campaignOptions(choice,campaignList);
+  choice.prepend(new Option('+ Nova campanha',''));
   const current=campaignList.find(c=>'campaign:'+c.name===tab);
-  choice.value=(current || campaignList[0]).rss_key;
+  choice.value=(current || campaignList[0])?.rss_key || '';
   fillEditor();
   editor.showModal();
 };
 choice.onchange=fillEditor;
+el('cover-pick').onclick=()=>el('cover-file').click();
+el('cover-file').onchange=async()=>{
+  const file=el('cover-file').files[0], campaign=editing;
+  el('cover-file').value='';
+  if (!file) return;
+  try {
+    const blob=await readCover(file);
+    if (campaign!==editing) return;
+    coverBlob=blob;
+    el('cover-preview').hidden=false;
+    el('cover-info').textContent='A nova capa será enviada ao salvar.';
+  } catch (error) { el('cover-info').textContent=error.message; }
+};
 el('add-player').onclick=()=>playerLine();
 
 function occupied(target,seasonNumber) {
@@ -532,16 +585,32 @@ async function submitChange(kind,body) {
     const response=await fetch('/api/campaigns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const data=await response.json();
     if (!response.ok) throw new Error(data.error || 'Falha ao salvar.');
+    if (kind==='edit' && coverBlob) {
+      try { await sendCover(data.key || body.key); }
+      catch (e) {
+        // A campanha já mudou no servidor. Recarrega a revisão para permitir outra tentativa.
+        version=undefined;
+        await load();
+        const kept=coverBlob;
+        campaignOptions(choice,campaignList);
+        choice.prepend(new Option('+ Nova campanha',''));
+        choice.value=data.key || body.key;
+        fillEditor();
+        coverBlob=kept;
+        el('cover-preview').hidden=false;
+        throw e;
+      }
+    }
     modal.close();
     const target=campaignList.find(c=>c.rss_key===body.target);
     if (target) {
       if (target.closed) el('closed').checked=true;
       tab='campaign:'+target.name;
-    } else if (tab==='campaign:'+editing.name) tab='campaign:'+body.name;
+    } else if (kind==='edit' && (body.action==='create' || tab==='campaign:'+editing.name)) tab='campaign:'+body.name;
     for (const field of ['search','season','material','status']) el(field).value='';
     page=0;
     version=undefined;
-    notice(data.pending?'Alteração salva. Atualizando os feeds…':'Campanha salva.',data.pending);
+    notice(data.pending?'Alteração salva. Atualizando os feeds…':body.action==='create'?'Campanha criada. O RSS nasce com o primeiro episódio.':'Campanha salva.',data.pending);
     await load();
   } catch (e) { error.textContent=e.message; }
   finally {
@@ -561,7 +630,8 @@ el('edit-form').onsubmit=e=>{
     return;
   }
   const fields=Object.fromEntries(['name','description','link','author','narrator'].map(k=>[k,el(k).value]));
-  void submitChange('edit',{...fields,action:'edit',key:editing.rss_key,revision:editing.revision,
+  const target=editing===blankCampaign?{action:'create'}:{action:'edit',key:editing.rss_key,revision:editing.revision};
+  void submitChange('edit',{...fields,...target,
     title:el('title-input').value,closed:el('ended').checked,explicit:el('explicit').checked,players:Object.fromEntries(entries)});
 };
 el('move-form').onsubmit=e=>{

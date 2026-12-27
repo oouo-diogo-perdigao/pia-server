@@ -91,7 +91,7 @@
     <dialog id="catalog-editor" class="campaign-modal" aria-labelledby="catalog-edit-heading">
       <form id="catalog-edit-form">
         <h3 id="catalog-edit-heading">Gerenciar campanhas</h3>
-        <label>Campanha<select id="catalog-choice" required></select></label>
+        <label>Campanha<select id="catalog-choice"></select></label>
         <div class="campaign-fields">
           <label>Nome no catálogo<input id="catalog-name" required maxlength="250"></label>
           <label>Título do podcast<input id="catalog-title-input" required maxlength="300"></label>
@@ -104,6 +104,12 @@
           <label><input type="checkbox" id="catalog-ended"> Campanha finalizada</label>
           <label><input type="checkbox" id="catalog-explicit"> Conteúdo explícito</label>
         </div>
+        <fieldset><legend>Capa</legend>
+          <div class="cover-line"><canvas id="catalog-cover-preview" width="140" height="140" role="img" aria-label="Prévia da nova capa" hidden></canvas>
+          <div><button type="button" id="catalog-cover-pick">Escolher imagem</button>
+          <input type="file" id="catalog-cover-file" accept="image/jpeg,image/png,image/webp" aria-label="Imagem da capa" hidden>
+          <p id="catalog-cover-info" role="status"></p></div></div>
+        </fieldset>
         <fieldset><legend>Jogadores e personagens</legend>
           <div id="catalog-players"></div>
           <button type="button" id="catalog-add-player">Adicionar jogador</button>

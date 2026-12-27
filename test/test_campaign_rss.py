@@ -22,6 +22,17 @@ class Memory:
         self.writes = []
         self.fail = None
 
+    public_url = "https://example.org"
+
+    def exists(self,key):
+        return key in self.docs
+
+    def copy(self,source,target):
+        self.docs[target] = self.docs[source]
+
+    def write(self,key,data,content_type):
+        self.docs[key] = data
+
     def read(self,key):
         if key not in self.cache:
             self.cache[key] = parse(self.docs[key])
@@ -53,6 +64,27 @@ class CampaignRssTest(unittest.TestCase):
         execute(self.bucket,job)
         moved=next(i for i in children(parse(self.bucket.docs[B]),"item") if text(i,"guid")=="fixed")
         self.assertEqual([text(moved,t) for t in ("title","itunes:title","itunes:subtitle")],["S01E02 - A & B"]*3)
+
+    def test_edit_waits_for_the_first_feed(self):
+        details=dict(title="Novo",description="D",author="A",link="",explicit=False)
+        edits=[dict(details,rss_key="campaigns/Nova/rss.xml"),dict(details,rss_key=A)]
+        self.assertEqual(execute(self.bucket,dict(action="apply",edits=edits,moves=[])),{"ok":True})
+        self.assertEqual(self.bucket.writes,[A])
+        self.assertEqual(metadata(parse(self.bucket.docs[A]))["title"],"Novo")
+
+    def test_cover_keeps_the_previous_image(self):
+        import base64
+        def send(data,key="campaigns/A Ç/rss.xml"):
+            return execute(self.bucket,dict(action="cover",key=key,image=base64.b64encode(data).decode()))
+        first,second=b"\xff\xd8\xff1",b"\xff\xd8\xff2"
+        self.assertEqual(send(first)["cover"],"https://example.org/campaigns/A%20%C3%87/cover.jpg")
+        self.assertNotIn("campaigns/A Ç/cover-anterior.jpg",self.bucket.docs)
+        send(second)
+        self.assertEqual(self.bucket.docs["campaigns/A Ç/cover.jpg"],second)
+        self.assertEqual(self.bucket.docs["campaigns/A Ç/cover-anterior.jpg"],first)
+        for data,key in ((b"<svg>",A),(first,"campaigns/../rss.xml"),(first,"other/A/rss.xml")):
+            with self.assertRaises(ValueError):
+                send(data,key)
 
     def test_conflict(self):
         with self.assertRaisesRegex(ValueError,"conflict"):
