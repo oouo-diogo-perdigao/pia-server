@@ -136,7 +136,8 @@ function reason(error,state) {
 const known = message => Object.assign(new Error(message),{public:true});
 
 export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaigns,profileConfig,exclusive,busy,published,
-  call=callWorker,now=Date.now,budget=600}) {
+  // Guardar perfis de voz depende de a Política de Privacidade em vigor cobrir esse dado.
+  keepVoices=process.env.PIA_PODCAST_VOICE_PROFILES==='1',call=callWorker,now=Date.now,budget=600}) {
   let running = null;
 
   // O endereço do arquivo vem do catálogo. O pedido traz só a referência da sessão.
@@ -188,7 +189,7 @@ export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaig
       expect('review','ready','published');
       const names = validateNames(data.names,job.speakers.length);
       await set('composing',',names=$5,draft=NULL',[JSON.stringify(names)]);
-      await learn(account,audio,job.speakers,names);
+      if (keepVoices) await learn(account,audio,job.speakers,names);
     } else if (data.action==='release') {
       expect('ready');
       if (data.draft!==job.draft?.draft) throw new Error('Os arquivos mudaram. Reabra a janela.');
@@ -205,7 +206,7 @@ export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaig
     const people = new Map();
     speakers.forEach(({vector,seconds},index)=>{
       const name = names[index];
-      if (!name || seconds<minimumVoice) return;
+      if (!name || !vector || seconds<minimumVoice) return;
       const saved = people.get(name) || {vector:vector.map(()=>0),seconds:0};
       people.set(name,{vector:saved.vector.map((v,i)=>v+vector[i]*seconds),seconds:saved.seconds+seconds});
     });
@@ -239,9 +240,10 @@ export function createLegacySessions({pool,readCatalog,resolveConfig,listCampaig
         finally { await saving; }
       };
       if (job.state==='separating') {
-        const result = await ask('separate',{budget,people:await knownVoices(pool,account.id,job.audio)});
+        const result = await ask('separate',{budget,people:keepVoices?await knownVoices(pool,account.id,job.audio):[]});
         if (!result.done) return await save('step=$4,percent=$5,attempts=0',[result.step,result.percent]);
-        await save("state='review',step=NULL,percent=NULL,attempts=0,speakers=$4",[JSON.stringify(result.speakers)]);
+        await save("state='review',step=NULL,percent=NULL,attempts=0,speakers=$4",[JSON.stringify(
+          keepVoices?result.speakers:result.speakers.map(({vector,...speaker})=>speaker))]);
       } else if (job.state==='composing') {
         const {sessions} = await readCatalog(pool,account.id);
         const row = sessions.find(s=>s.voices && s.storageRef===hash(job.audio.slice(0,-4)));
