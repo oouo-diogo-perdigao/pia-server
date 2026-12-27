@@ -1,6 +1,6 @@
 import { randomInt as cryptoRandomInt } from 'node:crypto';
 import { join } from 'node:path';
-import { read, save } from './state.js';
+import { hash, read, save } from './state.js';
 
 export const MAX_OPTION_LENGTH = 100;
 
@@ -194,6 +194,26 @@ export function addRecordingPollOption(dir, { label, userId, now = Date.now } = 
     poll.options.push(option);
     return { option };
   } });
+}
+
+export const campaignOptionId = (key) => hash(key).slice(0, 12);
+
+export function chooseRecordingCampaign(dir, { optionId, userId, now = Date.now } = {}) {
+  return withRecordingLock(dir, () => {
+    const { path, meta } = loadRecordingMeta(dir);
+    if (meta.processing?.status !== 'campaign') {
+      return { ok: false, meta, message: 'A mesa desta sessão já foi escolhida.' };
+    }
+    const option = meta.processing.campaigns.find(({ key }) => campaignOptionId(key) === optionId);
+    if (!option) return { ok: false, meta, message: 'Mesa não encontrada.' };
+    meta.campaignKey = option.key;
+    meta.campaignName = option.name;
+    meta.campaignChosenBy = userId;
+    meta.processing = { ...meta.processing, status: 'waiting', stage: 'Na fila', waitingReason: 'campaign_chosen',
+      updatedAt: new Date(now()).toISOString() };
+    save(path, meta);
+    return { ok: true, meta, option, message: 'Mesa escolhida: ‘' + option.name + '’. O processamento vai continuar.' };
+  });
 }
 
 export function toggleRecordingSeasonEnd(dir, canEdit = () => true) {

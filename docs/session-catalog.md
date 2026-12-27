@@ -14,7 +14,7 @@ A referência do servidor é pia_server.campaigns, por conta e caminho RSS. A pr
 
 ## Gestão e movimentação
 
-Em Gravações, Gerenciar campanhas lista todas as campanhas, inclusive finalizadas. O editor distingue nome interno e título público. Informe pares de jogador e personagem e um narrador por campanha ativa. A edição exige a revisão corrente.
+Em Gravações, Gerenciar campanhas lista todas as campanhas, inclusive finalizadas. O editor distingue nome interno e título público. Informe pares de jogador e personagem e o narrador de cada campanha ativa. Um narrador pode ter mais de uma campanha ativa. A edição exige a revisão corrente.
 
 Anterior e Próximo preservam a posição da página e voltam ao início da área interna da tabela. Na coluna Ações à direita, Editar episódio permite corrigir o título, a temporada e o número no catálogo e no RSS, preservando GUID e links.
 
@@ -25,6 +25,14 @@ Excluir sessão abre uma prévia autenticada pelo POST /api/sessions/remove. Dig
 Em uma linha publicada com MP3 e campanha reconhecida, use Mover episódio. Escolha outra campanha, confira os números sugeridos e confirme a alteração dos dois feeds. Se o número estiver ocupado, o formulário propõe o próximo livre na temporada. O servidor valida novamente no catálogo e no RSS. A alteração afeta o catálogo e a distribuição RSS, preservando arquivos originais, GUID, URL do áudio e vídeo. Não move arquivos no bucket nem reescreve o índice HTML de transcrições, o YouTube ou anúncios antigos. ZIPs sem publicação não têm item RSS para mover.
 
 O POST /api/campaigns usa a sessão e a origem do painel. A tabela pia_server.episode_moves mantém a atribuição e uma cópia XML do item para recuperação. Os feeds são atualizados fora da requisição, com escrita condicional pelo ETag. O destino é gravado antes da remoção da origem. Em falha parcial pode haver duplicação temporária. Confira rss_pending e rss_failed em session_sources. A reconciliação tenta novamente a cada minuto e revisa correções a cada 15 minutos após regenerações pelo publicador. Conflitos de numeração após mudanças externas exigem revisão do RSS antes de continuar. Não apague a tabela de movimentações.
+
+## Narrador com mais de uma mesa
+
+Quando o narrador identificado na gravação tem mais de uma campanha ativa, o worker devolve needs_campaign antes de juntar o áudio. O painel do Discord mostra um botão por mesa e a gravação fica com a situação Escolher mesa. A primeira escolha válida é gravada em recording.json como campaignKey e a fila retoma a preparação. As sugestões de nome do episódio aparecem depois, já com a campanha e os personagens da mesa escolhida. Narradores com uma campanha ativa não recebem a pergunta. Com a mesa escolhida, a troca de temporada considera só as gravações dela no canal.
+
+Publique primeiro o worker do pia-podcast com esse suporte e depois a PIA. O worker anterior usaria sempre a primeira mesa.
+
+A versão catalog-aa48287-v16 e as anteriores recriam o índice único campaign_narrator ao iniciar. Antes de voltar para elas, deixe no máximo uma campanha ativa por narrador, ou a PIA não inicia.
 
 ## Fontes e limites
 

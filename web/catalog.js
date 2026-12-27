@@ -1,6 +1,6 @@
 const el = id => document.getElementById('catalog-' + id);
 const normalize = s => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
-const active = ['Gravando','Na fila','Processando','Preparada','Em votação','Publicando'];
+const active = ['Gravando','Na fila','Processando','Escolher mesa','Preparada','Em votação','Publicando'];
 const files = ['MP3','YouTube','SRT','VTT','Resumo','Transcrição','ZIP no Drive'];
 const pageSize = 20;
 const chosen=new Set();

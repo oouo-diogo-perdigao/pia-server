@@ -88,9 +88,11 @@ export function recordingDriveTarget(account, meta) {
   return { ...meta, folderId: recordingFolder(account), driveAccount: meta.driveAccount ?? account.recording_drive_account };
 }
 
+// Mesas do mesmo narrador podem usar o mesmo canal. Com a mesa escolhida, só as gravações dela contam.
 export function previousRecording(account, meta) {
   return recordings(account).map((item) => item.meta)
     .filter((item) => item.guildId === meta.guildId && item.channelId === meta.channelId &&
+      (!meta.campaignKey || (item.publication?.rssKey ?? item.processing?.rssKey ?? item.campaignKey) === meta.campaignKey) &&
       item.startedAt < meta.startedAt && item.tracks?.length && item.state !== 'recording')
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
 }

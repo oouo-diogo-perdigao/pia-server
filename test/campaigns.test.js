@@ -27,3 +27,13 @@ test('catalog applies moved campaign without replacing original audio and video'
   assert.equal(sessions[0].links.YouTube,'video');
   assert.equal(sessions[0].code,'S02E04');
 });
+
+test('sends every active table of a narrator and keeps single tables unchanged',()=>{
+  const details=overlay({},[c,{...c,rss_key:'campaigns/C/rss.xml',name:'Segunda'},
+    {...c,rss_key:'campaigns/D/rss.xml',narrator:'Outro'},{...c,rss_key:'campaigns/E/rss.xml',narrator:''},
+    {...c,rss_key:'campaigns/F/rss.xml',closed:true}]).campaign_details;
+  assert.deepEqual(Object.keys(details),['Novo','Novo · campaigns/C/rss.xml','Outro']);
+  assert.equal(details['Novo · campaigns/C/rss.xml'].narrator,'Novo');
+  assert.equal(details['Novo · campaigns/C/rss.xml'].Campanha,'Segunda');
+  assert.equal('narrator' in details.Novo || 'narrator' in details.Outro,false);
+});

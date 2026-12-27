@@ -48,7 +48,7 @@ export function canRemove(m) {
   if (m.removing || ['recording','queued'].includes(m.state)) return false;
   if (m.publication?.status==='published') return true;
   return !m.poll && !m.publication &&
-    !['waiting','processing','prepared'].includes(m.processing?.status) &&
+    !['waiting','processing','campaign','prepared'].includes(m.processing?.status) &&
     (m.processingMode!=='server'||['failed','skipped'].includes(m.processing?.status));
 }
 

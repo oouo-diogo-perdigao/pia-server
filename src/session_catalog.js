@@ -39,6 +39,7 @@ function stage(account, m) {
   if (m.state === 'empty' || m.processing?.status === 'skipped') return 'Sem áudio';
   if (m.publication?.status === 'publishing') return 'Publicando';
   if (m.poll?.status === 'open') return 'Em votação';
+  if (m.processing?.status === 'campaign') return 'Escolher mesa';
   if (m.processing?.status === 'prepared') return 'Preparada';
   if (m.processing?.status === 'processing') return 'Processando';
   if (isServerRecording(account, m)) return 'Na fila';

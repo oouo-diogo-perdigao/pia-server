@@ -620,6 +620,7 @@ function recordingStatus(item) {
     return item.failure?.reason || 'Falha no envio ou processamento';
   }
   if (item.processing?.status === 'processing' || item.publication?.status === 'publishing') return 'Processando';
+  if (item.processing?.status === 'campaign') return 'Aguardando a escolha da mesa no Discord';
   if (item.state === 'empty' || item.processing?.status === 'skipped') return 'Sem áudio para processar';
   return item.state === 'queued' && item.processingMode !== 'server' ? 'Aguardando envio' : 'Aguardando processamento';
 }

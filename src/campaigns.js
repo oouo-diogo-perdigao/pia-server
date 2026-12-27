@@ -12,8 +12,7 @@ export async function migrateCampaigns(db) {
       edited boolean NOT NULL DEFAULT false, revision integer NOT NULL DEFAULT 1,
       updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(account_id,rss_key)
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS campaign_narrator ON pia_server.campaigns(account_id,lower(narrator))
-      WHERE narrator<>'' AND NOT closed;
+    DROP INDEX IF EXISTS pia_server.campaign_narrator;
     CREATE TABLE IF NOT EXISTS pia_server.episode_moves (
       account_id bigint NOT NULL, audio text NOT NULL, target text NOT NULL,
       season integer NOT NULL, episode integer NOT NULL, origins text[] NOT NULL,
@@ -43,7 +42,13 @@ export function overlay(config,rows) {
     const {name,title,description,author,link,players,explicit,closed,rss_key}=c;
     active.push([c.narrator,{...original,Campanha:name,title,description,author,link,players,explicit,closed,rss_key}]);
   }
-  return {...config,campaign_details:Object.fromEntries(active)};
+  // O worker agrupa as mesas pelo campo narrator. A chave da primeira mesa continua sendo o narrador.
+  const details={};
+  for (const [narrator,table] of active) {
+    if (!Object.hasOwn(details,narrator)) details[narrator]=table;
+    else details[narrator+' · '+table.rss_key]={...table,narrator};
+  }
+  return {...config,campaign_details:details};
 }
 
 export function validateCampaign(input) {
@@ -156,7 +161,7 @@ export async function locked(pool,account,resolveConfig,fn) {
   } catch (error) {
     await db.query('ROLLBACK');
     if (error.code==='55P03') throw new Error('Sincronização em andamento. Tente novamente em instantes.');
-    if (error.code==='23505') throw new Error('Já existe uma campanha ativa com esse narrador ou episódio com esse número.');
+    if (error.code==='23505') throw new Error('Já existe um episódio com esse número.');
     throw error;
   } finally { db.release(); }
 }

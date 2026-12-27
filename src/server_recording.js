@@ -94,6 +94,12 @@ function hasCompletePreparation(result) {
     Boolean(stringOrNull(result.summary?.quick) && stringOrNull(result.summary?.full));
 }
 
+// Um painel do Discord comporta 25 botões.
+function campaignChoices(items) {
+  return (Array.isArray(items) ? items : []).filter((item) => stringOrNull(item?.key) && stringOrNull(item?.name))
+    .slice(0, 25).map(({ key, name }) => ({ key, name }));
+}
+
 function restorePreparedRecording(dir, meta) {
   const processing = meta.processing;
   const statePath = join(dir, 'podcast', 'state.json');
@@ -205,7 +211,7 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
     };
 
     if (!meta.poll) {
-      if (meta.processing?.status === 'failed' || !panels) return;
+      if (['failed', 'campaign'].includes(meta.processing?.status) || !panels) return;
       let prepared = restorePreparedRecording(dir, meta);
       if (!prepared) {
         const reporter = progressReporter(update, now, progressThrottleMs);
@@ -234,7 +240,8 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
             workDir: join(dir, 'podcast'),
             account: config.value,
             recordingMetadata: { sessionTitle: meta.sessionTitle, seasonEnd: meta.seasonEnd,
-              ...(previousAtStart ? { startsSeason: Boolean(previousAtStart.seasonEnd) } : {}) },
+              ...(meta.campaignKey ? { campaignKey: meta.campaignKey } : {}),
+              ...(previousAtStart || meta.campaignKey ? { startsSeason: Boolean(previousAtStart?.seasonEnd) } : {}) },
           }, (stage, index) => reporter.report(stage, index),
           (event) => reporter.report(event.stage, event.stageIndex, event));
           reporter.stop();
@@ -242,6 +249,13 @@ export function createServerRecordingRunner({ worker, prepareArchive, resolveCon
             await update({ processing: { ...reporter.current(), status: 'skipped',
               stage: 'Gravação abaixo da duração mínima', updatedAt: new Date(now()).toISOString() } });
             return cleanup(account, dir);
+          }
+          if (prepared.status === 'needs_campaign') {
+            const campaigns = campaignChoices(prepared.campaigns);
+            if (campaigns.length < 2) throw failure('missing');
+            await update({ processing: { ...reporter.current(), status: 'campaign', stage: 'Escolha da mesa',
+              narrator: stringOrNull(prepared.narrator), campaigns, updatedAt: new Date(now()).toISOString() } });
+            return;
           }
           if (!prepared.statePath || !prepared.artifactId || !hasCompletePreparation(prepared)) {
             throw failure('missing');
