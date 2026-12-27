@@ -59,6 +59,7 @@
     <div class="processed-sessions-header">
       <h2 id="catalog-title">Catálogo de sessões</h2>
       <div><button type="button" id="catalog-edit" disabled>Gerenciar campanhas</button>
+      <button type="button" id="catalog-people">Jogadores e nicks</button>
       <button type="button" id="catalog-update">Atualizar catálogo</button>
       <button type="button" id="catalog-scan">Buscar ZIPs do Craig</button>
       <button type="button" id="catalog-join" disabled>Unir gravações (0)</button></div><p role="status" id="catalog-parts-status" hidden></p>
@@ -109,6 +110,19 @@
         <p id="catalog-edit-error" role="alert"></p>
         <div class="campaign-actions"><button type="button" id="catalog-edit-close">Cancelar</button>
           <button type="submit" id="catalog-edit-save">Salvar campanha</button></div>
+      </form>
+    </dialog>
+    <dialog id="catalog-people-dialog" class="campaign-modal people-modal" aria-labelledby="catalog-people-heading">
+      <form id="catalog-people-form">
+        <h3 id="catalog-people-heading">Jogadores e nicks</h3>
+        <p>Use em Nome o mesmo nome que está na campanha. Se a pessoa grava com mais de um usuário do Discord, separe por vírgula. O ID é opcional e serve para mencionar a pessoa quando o episódio sai.</p>
+        <p id="catalog-people-missing" role="status" hidden></p>
+        <div id="catalog-people-list"></div>
+        <datalist id="catalog-people-names"></datalist>
+        <button type="button" id="catalog-people-add">Adicionar jogador</button>
+        <p id="catalog-people-error" role="alert"></p>
+        <div class="campaign-actions"><button type="button" id="catalog-people-close">Cancelar</button>
+          <button type="submit" id="catalog-people-save" disabled>Salvar jogadores</button></div>
       </form>
     </dialog>
     <dialog id="catalog-mover" class="campaign-modal" aria-labelledby="catalog-move-heading">

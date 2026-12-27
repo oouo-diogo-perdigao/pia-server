@@ -34,6 +34,10 @@ Publique primeiro o worker do pia-podcast com esse suporte e depois a PIA. O wor
 
 A versão catalog-aa48287-v16 e as anteriores recriam o índice único campaign_narrator ao iniciar. Antes de voltar para elas, deixe no máximo uma campanha ativa por narrador, ou a PIA não inicia.
 
+## Jogadores e nicks
+
+Em Gravações, Jogadores e nicks liga o nome real aos usuários do Discord e ao ID usado nas menções. O nome precisa ser igual ao da campanha. GET e POST /api/podcast/people usam pia_server.podcast_people, com controle de revisão. Enquanto a conta não salvar pela web, valem nomes_reais e discord_users do perfil enviado pelo desktop. Depois do primeiro salvamento, a tabela substitui os dois campos e edições feitas no desktop deixam de valer no servidor. Inclua a tabela no backup do esquema.
+
 ## Fontes e limites
 
 - A inicialização cria as tabelas pia_server.session_catalog e pia_server.session_sources no PostgreSQL existente. Inclua também pia_server.campaigns e pia_server.episode_moves no backup do esquema. A remoção da conta exclui seus registros em cascata.
