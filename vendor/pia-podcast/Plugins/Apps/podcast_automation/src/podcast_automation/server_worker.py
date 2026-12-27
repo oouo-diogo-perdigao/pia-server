@@ -748,10 +748,20 @@ def prepare_session(
         scoped_podcast_config(config, work_dir),
         ui_events.capture_events(_prepare_progress(recording_id, emit)),
     ):
-        ui_events.stage(1)
-        extracted_dir = _safe_extract_zip(archive, work_dir / "extracted")
-        state["extractedDir"] = str(extracted_dir)
-        _add_checkpoint(state, state_path, "extracted", emit, "prepare")
+        resume = (isinstance(existing, dict) and existing.get("status") == "preparing"
+                  and all(existing.get(k) == state[k] for k in ("recordingId","accountId","archiveName"))
+                  and "extracted" in existing.get("checkpoints", [])
+                  and Path(existing.get("extractedDir") or "/missing").is_dir()
+                  and Path(existing["extractedDir"]).resolve().is_relative_to(work_dir.resolve()))
+        if not resume:
+            ui_events.stage(1)
+            extracted_dir = _safe_extract_zip(archive, work_dir / "extracted")
+            state["extractedDir"] = str(extracted_dir)
+            _add_checkpoint(state, state_path, "extracted", emit, "prepare")
+
+        else:
+            state = existing
+            extracted_dir = Path(state["extractedDir"])
 
         file_metadata = audio_manager_mod.AudioManager.ler_metadados_da_gravacao(
             extracted_dir
@@ -796,10 +806,28 @@ def prepare_session(
                 "checkpoints": state["checkpoints"],
             }
 
-        ui_events.stage(2)
-        mix_path = audio.mix()
-        ui_events.stage(3)
-        audio_path = audio.build()
+        done = set(state["checkpoints"])
+        for path in state["artifacts"].values():
+            if path and not Path(path).is_file():
+                raise WorkerError("invalid_input", "Arquivo de checkpoint ausente.")
+        if "mixed" not in done and "audio_built" not in done:
+            ui_events.stage(2)
+            mix_path = audio.mix()
+            state["artifacts"]["mix_path"] = str(mix_path)
+            _add_checkpoint(state, state_path, "mixed", emit, "prepare")
+        else:
+            mix_path = state["artifacts"]["mix_path"]
+            audio.audio_mix_path = mix_path
+
+        if "audio_built" not in done:
+            ui_events.stage(3)
+            audio_path = audio.build()
+
+            state["timeline"] = getattr(audio, "edit_timeline", None)
+        else:
+            audio_path = state["artifacts"]["audio_path"]
+            audio.edit_timeline = state.get("timeline")
+            audio.session, audio.episode = state["season"], state["episode"]
 
         item: dict[str, Any] = {
             "name": archive.name,
@@ -833,22 +861,32 @@ def prepare_session(
 
         # A enquete depende da transcrição e dos resumos. As opções de saída
         # decidem apenas quais artefatos sairão da pasta de trabalho em publish.
-        build_whisper = whisper_factory or whisper_mod.TranscritorWhisper
-        whisper = build_whisper(config["nomes_reais"], config["campaign_details"])
-        try:
-            ui_events.stage(4)
-            whisper.carregar_pasta(item)
-            whisper.build()
-            ui_events.stage(5)
-            item["srt_path"] = str(whisper.gravar_srt())
-            item["vtt_path"] = str(whisper.gravar_vtt())
-            item["roteiro_path"] = str(whisper.gravar_roteiro())
-            for key in ("srt_path", "vtt_path", "roteiro_path"):
-                state["artifacts"][key] = item[key]
-        finally:
-            if hasattr(whisper, "descarregar_modelo"):
-                whisper.descarregar_modelo()
-        _add_checkpoint(state, state_path, "transcribed", emit, "prepare")
+        if "transcribed" not in done:
+            build_whisper = whisper_factory or whisper_mod.TranscritorWhisper
+            whisper = build_whisper(config["nomes_reais"], config["campaign_details"])
+            try:
+                whisper.carregar_pasta(item)
+                if "speech" in done:
+                    whisper.ler_segmentos()
+                    whisper.mesclar_falas_sobrepostas()
+                else:
+                    ui_events.stage(4)
+                    whisper.build()
+                    if hasattr(whisper,"ler_segmentos"):
+                        _add_checkpoint(state, state_path, "speech", emit, "prepare")
+                ui_events.stage(5)
+                item["srt_path"] = str(whisper.gravar_srt())
+                item["vtt_path"] = str(whisper.gravar_vtt())
+                item["roteiro_path"] = str(whisper.gravar_roteiro())
+                for key in ("srt_path", "vtt_path", "roteiro_path"):
+                    state["artifacts"][key] = item[key]
+            finally:
+                if hasattr(whisper, "descarregar_modelo"):
+                    whisper.descarregar_modelo()
+            _add_checkpoint(state, state_path, "transcribed", emit, "prepare")
+
+        else:
+            item.update(state["artifacts"])
 
         initial_title = str(merged_metadata.get("sessionTitle") or "").strip()
         fallback_title = f"Sessão {item['season']} · Episódio {item['episode']}"
@@ -1038,7 +1076,8 @@ def publish_session(
     )
 
     with scoped_podcast_config(config, state_path.parent):
-        _emit_stage(emit, "publish", recording_id, 7)
+        if not state.get("renamedForTitle"):
+            _emit_stage(emit, "publish", recording_id, 7)
         metadata = payload.get("recordingMetadata")
         starts_season = metadata.get("startsSeason") if isinstance(metadata, dict) else None
         checkpoints = state.get("checkpoints") or ()
@@ -1062,70 +1101,76 @@ def publish_session(
             state["renamedForTitle"] = winner_title
             _add_checkpoint(state, state_path, "renamed", emit, "publish")
 
-        _emit_stage(emit, "publish", recording_id, 8)
-        formats = settings_mod.output_formats()
-        artifacts = state.get("artifacts") or {}
-        audio_path = artifacts.get("audio_path")
-        if not audio_path or not Path(audio_path).is_file():
-            raise WorkerError(
-                "invalid_input",
-                "Arquivo de áudio preparado não encontrado para publicação.",
-            )
+        if "uploaded" not in checkpoints:
+            _emit_stage(emit, "publish", recording_id, 8)
+            formats = settings_mod.output_formats()
+            artifacts = state.get("artifacts") or {}
+            audio_path = artifacts.get("audio_path")
+            if not audio_path or not Path(audio_path).is_file():
+                raise WorkerError(
+                    "invalid_input",
+                    "Arquivo de áudio preparado não encontrado para publicação.",
+                )
 
-        upload_plan: list[tuple[str, str, str]] = [
-            ("audio_path", audio_path, "audio/mpeg")
-        ]
-        for fmt, key, mime in (
-            ("srt", "srt_path", "text/plain; charset=utf-8"),
-            ("vtt", "vtt_path", "text/vtt; charset=utf-8"),
-            ("txt", "roteiro_path", "text/plain; charset=utf-8"),
-            ("resumo.json", "resumo_json_path", "application/json"),
-        ):
-            artifact_file = artifacts.get(key)
-            if formats.get(fmt) and artifact_file and Path(artifact_file).is_file():
-                upload_plan.append((key, artifact_file, mime))
+            upload_plan: list[tuple[str, str, str]] = [
+                ("audio_path", audio_path, "audio/mpeg")
+            ]
+            for fmt, key, mime in (
+                ("srt", "srt_path", "text/plain; charset=utf-8"),
+                ("vtt", "vtt_path", "text/vtt; charset=utf-8"),
+                ("txt", "roteiro_path", "text/plain; charset=utf-8"),
+                ("resumo.json", "resumo_json_path", "application/json"),
+            ):
+                artifact_file = artifacts.get(key)
+                if formats.get(fmt) and artifact_file and Path(artifact_file).is_file():
+                    upload_plan.append((key, artifact_file, mime))
 
-        publication_links: dict[str, str] = dict(state.get("publicationLinks") or {})
-        for key, file_path, content_type in upload_plan:
-            dest_name = Path(file_path).name
-            object_key = f"{prefix}/{dest_name}"
-            storage.sendObject(file_path, object_key, content_type)
-            url = storage.public_url(object_key)
-            if key == "audio_path":
-                publication_links["MP3"] = url
-            elif key == "roteiro_path":
-                publication_links["Transcrição TXT"] = url
-            elif key == "resumo_json_path":
-                publication_links["Resumo"] = url
+            publication_links: dict[str, str] = dict(state.get("publicationLinks") or {})
+            for key, file_path, content_type in upload_plan:
+                dest_name = Path(file_path).name
+                object_key = f"{prefix}/{dest_name}"
+                storage.sendObject(file_path, object_key, content_type)
+                url = storage.public_url(object_key)
+                if key == "audio_path":
+                    publication_links["MP3"] = url
+                elif key == "roteiro_path":
+                    publication_links["Transcrição TXT"] = url
+                elif key == "resumo_json_path":
+                    publication_links["Resumo"] = url
 
-        state["publicationLinks"] = publication_links
-        _add_checkpoint(state, state_path, "uploaded", emit, "publish")
+            state["publicationLinks"] = publication_links
+            _add_checkpoint(state, state_path, "uploaded", emit, "publish")
 
-        _emit_stage(emit, "publish", recording_id, 9)
-        build_updater = rss_updater_factory or rss_mod.RssTranscriptionUpdater
-        rss_updater = build_updater(storage)
-        rss_result = rss_updater.updateRssTranscriptionFiles(folder=folder_rss)
-        if (
-            not isinstance(rss_result, dict)
-            or rss_result.get("success") is not True
-            or not any(
-                folder.get("folder") == folder_rss
-                for folder in rss_result.get("folders", [])
-            )
-        ):
-            errors = rss_result.get("errors", []) if isinstance(rss_result, dict) else []
-            detail = (
-                "; ".join(str(error.get("erro", error)) for error in errors)
-                or "A campanha não foi atualizada."
-            )
-            raise WorkerError(
-                "worker_error",
-                "Falha ao atualizar RSS e transcrições: "
-                + detail
-                + " O título vencedor foi mantido para nova tentativa.",
-            )
+        else:
+            publication_links = dict(state["publicationLinks"])
 
-        _add_checkpoint(state, state_path, "feed_updated", emit, "publish")
+        if "feed_updated" not in checkpoints:
+            _emit_stage(emit, "publish", recording_id, 9)
+            build_updater = rss_updater_factory or rss_mod.RssTranscriptionUpdater
+            rss_updater = build_updater(storage)
+            rss_result = rss_updater.updateRssTranscriptionFiles(folder=folder_rss)
+            if (
+                not isinstance(rss_result, dict)
+                or rss_result.get("success") is not True
+                or not any(
+                    folder.get("folder") == folder_rss
+                    for folder in rss_result.get("folders", [])
+                )
+            ):
+                errors = rss_result.get("errors", []) if isinstance(rss_result, dict) else []
+                detail = (
+                    "; ".join(str(error.get("erro", error)) for error in errors)
+                    or "A campanha não foi atualizada."
+                )
+                raise WorkerError(
+                    "worker_error",
+                    "Falha ao atualizar RSS e transcrições: "
+                    + detail
+                    + " O título vencedor foi mantido para nova tentativa.",
+                )
+
+            _add_checkpoint(state, state_path, "feed_updated", emit, "publish")
+
 
         _emit_stage(emit, "publish", recording_id, 10)
         links = {

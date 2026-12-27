@@ -422,3 +422,33 @@ test('toggles the season on a restored panel and reports a write failure without
   assert.equal(client.patches.length, 1);
   assert.equal(read(recordingMetaPath(dir), null).seasonEnd, true);
 });
+
+test('the table buttons register the first valid choice and refuse outsiders', async (t) => {
+  const campaigns = ['a/rss.xml', 'b/rss.xml'].map((key, index) => ({ key, name: 'Mesa *' + index }));
+  const { dir, meta, cleanup } = createFixtureDir({ processing: { status: 'campaign', narrator: 'Fulano', campaigns } });
+  t.after(cleanup);
+  const client = createFakeClient();
+  const panels = new RecordingPanels(client, { resolveRecording: () => ({ dir, meta: read(recordingMetaPath(dir), null) }) });
+  const panel = recordingPanel(meta);
+  assert.match(panel.embeds[0].title, /Escolha a mesa/);
+  const buttons = panel.components[0].components;
+  assert.deepEqual(buttons.map(({ label }) => label), ['1. Mesa *0', '2. Mesa *1']);
+  assert.ok(buttons.every(({ custom_id }) => custom_id.length <= 100));
+
+  const denied = createInteraction({ customId: buttons[1].custom_id, canView: false });
+  await panels.handle({}, denied.interaction);
+  assert.match(denied.replies[0].content, /permissão/);
+  assert.equal(read(recordingMetaPath(dir), null).campaignKey, undefined);
+
+  const accepted = createInteraction({ customId: buttons[1].custom_id });
+  await panels.handle({}, accepted.interaction);
+  assert.match(accepted.replies[0].content, /Mesa \*1/);
+  const saved = read(recordingMetaPath(dir), null);
+  assert.deepEqual([saved.campaignKey, saved.processing.status, saved.processing.waitingReason], ['b/rss.xml', 'waiting', 'campaign_chosen']);
+  assert.match(recordingPanel(saved).embeds[0].description, /Mesa escolhida/);
+
+  const late = createInteraction({ customId: buttons[0].custom_id });
+  await panels.handle({}, late.interaction);
+  assert.match(late.replies[0].content, /já foi escolhida/);
+  assert.equal(read(recordingMetaPath(dir), null).campaignKey, 'b/rss.xml');
+});

@@ -5,6 +5,8 @@ import { read } from './state.js';
 import {
   MAX_OPTION_LENGTH,
   addRecordingPollOption,
+  campaignOptionId,
+  chooseRecordingCampaign,
   closeRecordingPoll,
   getPersistedPollWinner,
   isPollOpen,
@@ -22,6 +24,7 @@ export const editWindowMs = 30 * 60 * 1000;
 const maxNotes = 50;
 const componentId = /^pia-rec:(stop|note|season):([a-f0-9-]{36})$/;
 const pollComponentId = /^pia-poll:(vote|add):([a-f0-9-]{36})(?::([a-z0-9-]+))?$/;
+const campaignComponentId = /^pia-mesa:([a-f0-9-]{36}):([a-f0-9]{12})$/;
 const timestamp = (date) => '<t:' + Math.floor(Date.parse(date) / 1000) + ':t>';
 const relativeTimestamp = (date) => '<t:' + Math.floor(Date.parse(date) / 1000) + ':R>';
 const actor = (who) => who?.user ? '<@' + who.user + '>' : (who?.label || 'Sistema');
@@ -73,6 +76,12 @@ export function formatPollButtonLabel(index, label) {
     short = short.trimEnd() + '…';
   }
   return prefix + short;
+}
+
+function campaignRows(meta) {
+  const buttons = meta.processing.campaigns.map(({ key, name }, index) =>
+    button('pia-mesa:' + meta.id + ':' + campaignOptionId(key), formatPollButtonLabel(index + 1, name), ButtonStyle.Primary));
+  return Array.from({ length: Math.ceil(buttons.length / 5) }, (_, index) => row(buttons.slice(index * 5, index * 5 + 5)));
 }
 
 const progressStages = [
@@ -133,7 +142,7 @@ function publicationFields(meta) {
   }
   if (publication?.status === 'failed') {
     return { title: 'Não foi possível publicar a sessão.', color: 0xed4245, fields: [{
-      name: 'Publicação', value: 'O nome escolhido foi preservado. Verifique a configuração de publicação e consulte os registros.',
+      name: 'Publicação', value: 'O nome escolhido foi preservado. '+(meta.failures?.at(-1)?.reason || 'Confira o RSS antes de reenviar.'),
     }] };
   }
   return { title: 'Publicando sessão…', color: 0x5865f2, fields: [] };
@@ -157,7 +166,7 @@ export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = orig
   // Layout em grade de 3 colunas: Canal | Iniciada por | Encerrada por; Início | Duração total.
   const fields = [
     { name: 'Canal', value: meta.channelId ? '<#' + meta.channelId + '>' : 'Não informado', inline: true },
-    { name: 'Iniciada por', value: meta.requester ? '<@' + meta.requester + '>' : 'Autorecord', inline: true },
+    { name: 'Iniciada por', value: meta.craig?'Importação do Craig':meta.parts?'Junção de gravações':meta.requester ? '<@' + meta.requester + '>' : 'Autorecord', inline: true },
   ];
   if (!active) fields.push({ name: 'Encerrada por', value: meta.stoppedBy ? actor(meta.stoppedBy) : 'Não informado', inline: true });
   fields.push({ name: 'Início', value: Number.isFinite(Date.parse(meta.startedAt)) ? timestamp(meta.startedAt) : 'Não informado', inline: true });
@@ -178,6 +187,7 @@ export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = orig
   if (active || latency.length) fields.push({ name: 'Latência', value: latency.join(' · ') || 'Aguardando medição.' });
   fields.push({ name: 'Temporada', value: seasonStateLabel(meta) });
   if (canToggleSeason) fields.push({ name: 'Alterar temporada', value: 'Clique para alterar o estado da temporada.' });
+  if (meta.campaignName) fields.push({ name: 'Mesa', value: escape(meta.campaignName) });
   const notes = meta.notes || [];
   fields.push({ name: notes.length ? 'Notas · ' + notes.length : 'Notas',
     value: notes.length ? notes.slice(-2).map((note) => '`' + duration(note.offsetMs) + '` ' +
@@ -222,10 +232,21 @@ export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = orig
       row([button('pia-poll:add:' + meta.id, '4. Nome personalizado', ButtonStyle.Primary, expired),
         ...(canToggleSeason ? [seasonButton(meta)] : [])]),
     ];
+  } else if (meta.processing?.status === 'campaign') {
+    title = 'Escolha a mesa da sessão';
+    color = 0x5865f2;
+    description = (meta.processing.narrator ? escape(meta.processing.narrator) + ' narra mais de uma mesa. ' : '') +
+      'Escolha de qual mesa é esta sessão. As sugestões de nome do episódio aparecem depois da transcrição e do resumo.';
+    fields.push({ name: 'Mesas', value: meta.processing.campaigns
+      .map(({ name }, index) => '**' + (index + 1) + '.** ' + escape(name)).join('\n').slice(0, 1024) });
+    // O Discord aceita cinco linhas de botões. A temporada volta a aparecer depois da escolha.
+    components = campaignRows(meta).concat(components).slice(0, 5);
   } else if (meta.processing?.status === 'waiting') {
     title = 'Aguardando processamento';
     color = 0x5865f2;
-    description = 'Aguardando o término de outras gravações ativas no servidor. O processamento começará automaticamente.';
+    description = meta.processing.waitingReason === 'campaign_chosen' ?
+      'Mesa escolhida. O processamento continuará automaticamente.' :
+      'Aguardando o término de outras gravações ativas no servidor. O processamento começará automaticamente.';
   } else if (meta.processing) {
     const processing = meta.processing;
     color = 0x5865f2;
@@ -236,7 +257,7 @@ export function recordingPanel(meta, ping, now = Date.now(), publicOrigin = orig
       const missing = processing.missingConfig;
       fields.push({ name: 'Processamento', value: Array.isArray(missing) && missing.length ?
         'Para processar no servidor, configure ' + missing.join(' e ') + '.' :
-        'Não foi possível concluir o processamento. Consulte os detalhes e tente novamente quando a opção estiver disponível.' });
+        meta.failures?.at(-1)?.reason || 'Não foi possível concluir o processamento. Consulte os detalhes e tente novamente quando a opção estiver disponível.' });
     }
     if (processing.status === 'skipped') {
       title = 'Gravação abaixo da duração mínima';
@@ -473,7 +494,25 @@ export class RecordingPanels {
     }
   }
 
+  async handleCampaign(interaction, [, id, optionId]) {
+    const reply = (content) => interaction.reply({ content, flags: 64, allowedMentions: { parse: [] } });
+    try {
+      const item = this.resolveRecording?.(id, interaction.guildId);
+      if (!item) return await reply('Este painel expirou.');
+      if (!canParticipateInPoll(interaction, item.meta)) return await reply('Você não tem permissão para escolher a mesa desta sessão.');
+      const result = await chooseRecordingCampaign(item.dir, { optionId, userId: interaction.user.id, now: this.now });
+      if (result.ok) void this.update(result.meta);
+      await reply(result.message);
+      // A fila do servidor retoma a preparação em até cinco segundos.
+    } catch {
+      if (!interaction.replied) await reply('Não foi possível registrar a mesa. Tente novamente.').catch(() => {});
+    }
+  }
+
   async handle(runtime, interaction) {
+    const campaignMatch = campaignComponentId.exec(interaction.customId || '');
+    if (campaignMatch && interaction.isButton()) return this.handleCampaign(interaction, campaignMatch);
+
     const pollMatch = pollComponentId.exec(interaction.customId || '');
     if (pollMatch) return await this.handlePollInteraction(interaction, pollMatch);
 

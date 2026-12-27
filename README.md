@@ -403,3 +403,7 @@ no JSON.
 
 A publica��o conecta ao WireGuard e usa os secrets WG_CONFIG_DEV, WG_CONFIG_PROD,
 REGISTRY_USER e REGISTRY_PASSWORD. O registry � acess�vel pela VPN.
+
+## Histórico de sessões
+
+Consulte o [catálogo de sessões](docs/session-catalog.md) para localizar gravações e materiais, configurar a sincronização e verificar a implantação.

@@ -9,7 +9,7 @@ process.env.PIA_DATA = dataDir;
 after(() => rmSync(dataDir, { recursive: true, force: true }));
 
 const { createServerRecordingRunner, hasDriveUploadTarget, isServerRecording } = await import('../src/server_recording.js');
-const { addRecordingPollOption, toggleRecordingSeasonEnd, voteRecordingPoll } = await import('../src/recording_poll.js');
+const { addRecordingPollOption, campaignOptionId, chooseRecordingCampaign, toggleRecordingSeasonEnd, voteRecordingPoll } = await import('../src/recording_poll.js');
 const { patchRecording } = await import('../src/queue.js');
 const { read, save } = await import('../src/state.js');
 
@@ -365,4 +365,31 @@ test('does not reprepare a legacy recording whose poll was already opened or pub
   await job.run();
   assert.deepEqual(job.calls, []);
   assert.equal(job.get().publication.winnerTitle, 'Título publicado');
+});
+
+test('asks a multi-table narrator for the table, waits, and prepares with the choice', async () => {
+  const inputs = [];
+  const job = fixture({ worker: { prepare: async (input) => {
+    inputs.push(input);
+    return input.recordingMetadata.campaignKey ? preparedResult({ rssKey: 'b/rss.xml' }) :
+      { status: 'needs_campaign', narrator: 'Fulano', campaigns: [{ key: 'a/rss.xml', name: 'A' }, { key: 'b/rss.xml', name: 'B' }] };
+  } } });
+  // A última gravação do canal encerrou a temporada de outra mesa.
+  recording(job.account, { startedAt: new Date(clock - 1000).toISOString(), seasonEnd: true, state: 'uploaded',
+    publication: { status: 'published', rssKey: 'a/rss.xml' } });
+  await job.run();
+  await job.run();
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].recordingMetadata.startsSeason, true);
+  assert.equal(job.get().processing.status, 'campaign');
+  assert.equal(job.get().poll, undefined);
+
+  const chosen = await chooseRecordingCampaign(job.dir, { optionId: campaignOptionId('b/rss.xml'), userId: 'u' });
+  assert.equal(chosen.ok, true);
+  assert.equal((await chooseRecordingCampaign(job.dir, { optionId: campaignOptionId('a/rss.xml'), userId: 'u' })).ok, false);
+  await job.run();
+  assert.equal(inputs[1].recordingMetadata.campaignKey, 'b/rss.xml');
+  assert.equal(inputs[1].recordingMetadata.startsSeason, false);
+  assert.equal(job.get().campaignKey, 'b/rss.xml');
+  assert.equal(job.get().poll.status, 'open');
 });
