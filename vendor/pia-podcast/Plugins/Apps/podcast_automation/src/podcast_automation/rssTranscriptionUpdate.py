@@ -428,15 +428,19 @@ class RssTranscriptionUpdater:
 
             title = match.group(4).strip()
 
-            pub_date = datetime(
-                year,
-                month,
-                day,
-                23,
-                0,
-                0,
-                tzinfo=timezone.utc,
-            )
+            try:
+                pub_date = datetime(
+                    year,
+                    month,
+                    day,
+                    23,
+                    0,
+                    0,
+                    tzinfo=timezone.utc,
+                )
+            except ValueError:
+                # Data impossível no nome: mantém LastModified, ou agora se faltar.
+                pass
 
         # --------------------------------------------------------
         # resumo.json correspondente
