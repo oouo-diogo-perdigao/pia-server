@@ -444,8 +444,9 @@ test('legalFooter tem os dois links relativos e o texto de ciência opcional', (
 });
 
 test('pendencias lista trechos sem revisão e datas nulas', () => {
-  // Release legal v1.1 (2026-11-18): v1.0 e v1.1 publicadas, nenhuma pendência real.
-  assert.deepEqual(pendencias(), []);
+  // v1.0 e v1.1 publicadas. Só a v2.0 da Política está em rascunho, à espera do parecer.
+  assert.equal(pendencias().length, 9);
+  assert.ok(pendencias().every((p) => p.conjunto === '2.0' || p.versao === '2.0'), JSON.stringify(pendencias()));
   // Mesmo conteúdo real em estado de rascunho (fixture): todos os trechos e todas as datas aparecem.
   const juridicoRascunho = Object.fromEntries(Object.entries(JURIDICO).map(([conjunto, trechos]) =>
     [conjunto, Object.fromEntries(Object.entries(trechos).map(([chave, t]) => [chave, { ...t, revisado: false }]))]));
@@ -453,7 +454,7 @@ test('pendencias lista trechos sem revisão e datas nulas', () => {
     [documento, lista.map((item) => ({ ...item, vigencia: null, atualizacao: null, sha256: null }))]));
   const lista = pendencias({ juridico: juridicoRascunho, versoes: versoesRascunho });
   const juridicos = lista.filter((p) => p.tipo === 'juridico').map((p) => p.chave);
-  assert.deepEqual(juridicos, [...Object.keys(JURIDICO['1.0']), ...Object.keys(JURIDICO['1.1'])]);
+  assert.deepEqual(juridicos, Object.values(JURIDICO).flatMap((conjunto) => Object.keys(conjunto)));
   const datas = lista.filter((p) => p.tipo === 'data');
   const esperadas = Object.values(VERSOES).flat().length * 2;
   assert.equal(datas.length, esperadas);
