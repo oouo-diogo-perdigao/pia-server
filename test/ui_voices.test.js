@@ -55,8 +55,10 @@ test('the person hears each voice, confirms the names and reviews before publish
   unknown.onchange();
   assert.equal(name.hidden,false);
   name.value=' Convidada ';
+  assert.equal(el('voices-remember').checked,false);
+  el('voices-remember').checked=true;
   await submit();
-  assert.deepEqual(sent.at(-1),{action:'names',id:'ref',names:['Caio','Convidada']});
+  assert.deepEqual(sent.at(-1),{action:'names',id:'ref',names:['Caio','Convidada'],remember:true});
   assert.equal(el('voices-text').textContent,'Caio: Boa noite');
   assert.equal(el('voices-submit').textContent,'Publicar arquivos');
   assert.equal(sent.some(s=>s.action==='release'),false);

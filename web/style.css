@@ -311,6 +311,7 @@ input[aria-invalid="true"] { border-color: #ff7a93; }
 .voices-modal .voice-line { margin:.8rem 0; }
 .voices-modal .voice-clip { display:flex; align-items:center; gap:.7rem; margin:.4rem 0; }
 .voices-modal .voice-clip audio { flex:none; width:15rem; height:2.2rem; }
+.voices-modal #catalog-voices-saved { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin:.6rem 0; }
 .voices-modal small { color:#c3bdd8; }
 .voices-modal progress { width:100%; accent-color:#79dbbf; }
 .voices-modal #catalog-voices-full { white-space:pre-line; }
