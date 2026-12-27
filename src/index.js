@@ -19,7 +19,7 @@ import { Routes } from 'discord.js';
 import { createPodcastWorker } from './podcast_worker.js';
 import { profilePodcastConfig, resolvePodcastConfig } from './podcast_config.js';
 import { listSettings, saveSettings, storageAccounts } from './podcast_settings.js';
-import { createFeedRebuilder } from './feed_rebuild.js';
+import { createFeedRebuilder, createPages } from './feed_rebuild.js';
 import { deliverAnnouncement, sendTaverns, tavernsChannels } from './taverns.js';
 import { listPeople, savePeople } from './podcast_people.js';
 import { createServerRecordingRunner, isServerRecording, listProcessedSessions,
@@ -401,7 +401,9 @@ async function route(req, res) {
   }
   if (path === '/api/campaigns/cover') {
     if (req.headers['content-type'] !== 'image/jpeg') throw new Error('Envie a capa em JPEG.');
-    return json(res, 200, await saveCover(pool, account, podcastConfig, url.searchParams.get('key'), await rawBody(req, 5_000_000)));
+    const saved = await saveCover(pool, account, podcastConfig, url.searchParams.get('key'), await rawBody(req, 5_000_000));
+    void runCampaignSync();
+    return json(res, 200, saved);
   }
   const data = await body(req);
   if (path === '/api/campaigns') {
@@ -572,9 +574,10 @@ const processingConfig = async account => {
   }
   return result;
 };
-const feedRebuilder = createFeedRebuilder({ pool, resolveConfig: processingConfig,
+const feedWorker = { command: 'python3', cwd: podcastRoot, env: podcastEnv };
+const campaignPages = podcastRoot ? createPages({ resolveConfig: processingConfig, worker: feedWorker }) : undefined;
+const feedRebuilder = createFeedRebuilder({ pool, resolveConfig: processingConfig, worker: feedWorker,
   // PIA_PODCAST_PYTHON pode ser o cliente do worker remoto. Os feeds são refeitos aqui, com o Python da imagem.
-  worker: { command: 'python3', cwd: podcastRoot, env: podcastEnv },
   publishing: account => recordings(account).some(({ meta }) => meta.publication?.status === 'publishing') });
 const feedState = account => {
   const { finished, ...state } = feedRebuilder.status(account.id) || {};
@@ -792,7 +795,7 @@ let syncingCampaigns=false;
 async function runCampaignSync() {
   if (syncingCampaigns || closing) return;
   syncingCampaigns=true;
-  try { await reconcileCampaigns(pool,podcastConfig); }
+  try { await reconcileCampaigns(pool,podcastConfig,campaignPages); }
   catch { console.error('Falha na atualização de campanhas.'); }
   finally { syncingCampaigns=false; }
 }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
-import {campaignKey,createCampaign,listCampaigns,migrateCampaigns,saveCover,validateCampaign,overlay,campaignData} from '../src/campaigns.js';
+import {createPages} from '../src/feed_rebuild.js';
+import {campaignKey,createCampaign,listCampaigns,migrateCampaigns,reconcileCampaigns,saveCover,validateCampaign,overlay,campaignData} from '../src/campaigns.js';
 const c={rss_key:'campaigns/B/rss.xml',name:'Nova',title:'Teste',description:'Texto',
   link:'https://example.com',author:'Autor',narrator:'Novo',explicit:false,closed:false,players:{Alice:'Lia'}};
 test('preserves unrelated settings, removes closed campaigns from detection and replaces narrator',()=>{
@@ -19,7 +20,7 @@ test('catalog applies moved campaign without replacing original audio and video'
   const sessions=[{campaign:'A',links:{MP3:'file',YouTube:'video',RSS:'a'}},{campaign:'B',links:{RSS:'b'}}];
   const db={query:async(sql,args)=>{
     assert.equal(args[0],42);
-    return {rows:sql.includes('episode_moves')?[{audio:'file',target:c.rss_key,season:2,episode:4}]:[c]};
+    return {rows:sql.includes('episode_moves')?[{audio:'file',target:c.rss_key,season:2,episode:4}]:sql.includes('public_url')?[]:[c]};
   }};
   await campaignData(db,42,sessions);
   assert.equal(sessions[0].campaign,'Nova');
@@ -39,7 +40,7 @@ test('sends every active table of a narrator and keeps single tables unchanged',
   assert.equal('narrator' in details.Novo || 'narrator' in details.Outro,false);
 });
 
-test('creates a campaign once, without a pending feed, and stores its cover',async()=>{
+test('creates a campaign once, asks for its feed, and stores its cover',async()=>{
   const db=new PGlite();
   await db.exec(`CREATE SCHEMA pia_server; CREATE TABLE pia_server.accounts(id bigint PRIMARY KEY); INSERT INTO pia_server.accounts VALUES(1);
     CREATE TABLE pia_server.session_sources(account_id bigint PRIMARY KEY,endpoint text,bucket text,public_url text);
@@ -48,7 +49,7 @@ test('creates a campaign once, without a pending feed, and stores its cover',asy
   const pool={connect:async()=>({query:(...a)=>db.query(...a),release(){}})};
   const config=async()=>({value:{storage:{endpoint:'e',bucket:'b',publicUrl:'p'}}});
   const account={id:1}, input={...c,name:'Crônica Nova'};
-  assert.deepEqual(await createCampaign(pool,account,config,input),{ok:true,key:'campaigns/Crônica Nova/rss.xml',pending:false});
+  assert.deepEqual(await createCampaign(pool,account,config,input),{ok:true,key:'campaigns/Crônica Nova/rss.xml',pending:true});
   await assert.rejects(createCampaign(pool,account,config,{...input,name:'crônica nova'}),/já está em uso/);
   await assert.rejects(createCampaign(pool,account,config,{...input,name:'Outra',players:{}}),/pelo menos um jogador/);
   const jpeg=Buffer.from([0xff,0xd8,0xff,1]);
@@ -59,6 +60,18 @@ test('creates a campaign once, without a pending feed, and stores its cover',asy
   const [saved]=await listCampaigns(db,1);
   assert.match(saved.cover,/^https:\/\/example\.org\/cover\.jpg\?v=\d+$/);
   assert.equal(saved.edited,false);
+  // A sincronização cria as páginas uma vez e só repete quando pedida.
+  const jobs=[];
+  const pages=createPages({resolveConfig:async()=>({value:{config:{publication:{brand:'M'}}}}),
+    run:async job=>{jobs.push(job);return {pages:Object.fromEntries(job.items.map(i=>[i.table.rss_key,'v1']))};}});
+  await reconcileCampaigns({...pool,query:(...a)=>db.query(...a)},config,pages);
+  await reconcileCampaigns({...pool,query:(...a)=>db.query(...a)},config,pages);
+  assert.equal(jobs.length,1);
+  assert.deepEqual([jobs[0].items[0].table.Campanha,jobs[0].items[0].page],['Crônica Nova',null]);
+  assert.equal((await db.query('SELECT rss_pending FROM pia_server.session_sources')).rows[0].rss_pending,false);
+  const [listed]=await campaignData(db,1,[]);
+  assert.equal(listed.rss,'p/campaigns/Cr%C3%B4nica%20Nova/rss.xml');
+  assert.equal(listed.transcripts,'p/campaigns/Cr%C3%B4nica%20Nova/transcripts.html');
   for(const name of ['a/b','..','a?b','50%']) assert.throws(()=>campaignKey(name));
   await db.close();
 });

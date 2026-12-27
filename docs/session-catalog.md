@@ -34,7 +34,7 @@ Publique primeiro o worker do pia-podcast com esse suporte e depois a PIA. O wor
 
 A versão catalog-aa48287-v16 e as anteriores recriam o índice único campaign_narrator ao iniciar. Antes de voltar para elas, deixe no máximo uma campanha ativa por narrador, ou a PIA não inicia.
 
-Em Gerenciar campanhas, a opção + Nova campanha cria o cadastro. A pasta no armazenamento usa o nome inicial e não muda depois. O RSS nasce com o primeiro episódio, e até lá as edições ficam só no cadastro. A capa é cortada em quadrado no navegador e enviada como cover.jpg por POST /api/campaigns/cover. A imagem anterior fica em cover-anterior.jpg. Aplicativos de podcast podem demorar a mostrar a troca, porque o endereço da imagem é o mesmo.
+Em Gerenciar campanhas, a opção + Nova campanha cria o cadastro. A pasta no armazenamento usa o nome inicial e não muda depois. A criação gera um RSS sem episódios e a página de transcrições, em segundo plano. A capa é cortada em quadrado no navegador e enviada como cover.jpg por POST /api/campaigns/cover. A imagem anterior fica em cover-anterior.jpg. Aplicativos de podcast podem demorar a mostrar a troca, porque o endereço da imagem é o mesmo.
 
 ## Jogadores e nicks
 
@@ -42,7 +42,7 @@ Em Gravações, Jogadores e nicks liga o nome real aos usuários do Discord e ao
 
 Em Gravações, Configurações reúne formatos publicados, duração mínima, dados do feed, tratamento de áudio, armazenamento e canais da Tav.gg. GET e POST /api/podcast/settings usam pia_server.podcast_settings, com a mesma regra: o perfil do desktop vale até o primeiro salvamento pela web. Com pessoas e configurações salvas, a conta processa sem perfil do desktop. O e-mail do feed começa em branco, porque é público. A troca de armazenamento é recusada quando o destino difere da origem cadastrada em session_sources. Inclua a tabela no backup do esquema.
 
-Reconstruir feeds (POST /api/podcast/feeds) executa src/feed_rebuild.py com o código de RSS de vendor/pia-podcast, uma campanha ativa por vez e com session_sources bloqueada. Em seguida, reaplica edições e episódios movidos. A operação é recusada durante uma publicação e repete a campanha se um arquivo mudar no meio. O andamento fica em memória e se perde em um reinício, sem deixar feed pela metade. Ao atualizar o worker, confira se rssTranscriptionUpdate.py continua igual ao de vendor.
+Reconstruir feeds (POST /api/podcast/feeds) executa src/feed_rebuild.py com o código de RSS de vendor/pia-podcast, uma campanha ativa por vez e com session_sources bloqueada. Em seguida, reaplica edições e episódios movidos. A operação é recusada durante uma publicação e repete a campanha se um arquivo mudar no meio. O andamento fica em memória e se perde em um reinício, sem deixar feed pela metade. A página de transcrições segue episode_moves: o episódio movido entra no destino, sai da origem e usa o código e o título atuais. A coluna campaigns.page guarda o ETag da página gerada. NULL com rss_pending em session_sources pede uma página nova. Se o publicador substituir a página de uma campanha com episódio movido, a revisão de 15 minutos a refaz. Ao atualizar o worker, confira se rssTranscriptionUpdate.py continua igual ao de vendor.
 
 Depois da publicação, o servidor anuncia no canal da gravação no Discord e nos canais escolhidos da Tav.gg, sem as menções do Discord. A pendência guarda o que falta por canal. Retomar o anúncio não repete o que já foi confirmado.
 
