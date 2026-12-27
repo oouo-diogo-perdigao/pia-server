@@ -827,7 +827,7 @@ el('join-close').onclick=()=>joinModal.close();
 async function partAction(payload){
   clearTimeout(partTimer);
   const status=el('parts-status');
-  el('scan').disabled=true;selectionCount();
+  el('scan').disabled=el('upload').disabled=true;selectionCount();
   try{
     const job=await sessionRequest('parts',payload);
     status.hidden=!job.message;status.textContent=job.message||'';
@@ -837,9 +837,53 @@ async function partAction(payload){
     }
     if(job.message){version=undefined;await load();}
   }catch(e){status.hidden=false;status.textContent=e.message;}
-  el('scan').disabled=false;selectionCount();
+  el('scan').disabled=el('upload').disabled=false;selectionCount();
 }
 el('scan').onclick=()=>partAction({action:'scan'});
+let sendingZip=false;
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function sendPart(id,offset,blob) {
+  for (let attempt=0;;attempt++) {
+    let response;
+    try {
+      response=await fetch('/api/sessions/upload?id='+encodeURIComponent(id)+'&offset='+offset,
+        {method:'POST',headers:{'Content-Type':'application/octet-stream'},body:blob});
+    } catch { /* Sem conexão. Tenta de novo abaixo. */ }
+    const data=response && await response.json().catch(()=>({}));
+    if (response?.ok && Number.isSafeInteger(data.offset)) return data.offset;
+    if (response && response.status<500) throw new Error(data.error||'O servidor recusou o envio.');
+    if (attempt===5) throw new Error('O envio foi interrompido. Confira a conexão e envie de novo.');
+    await wait(1000*2**attempt);
+  }
+}
+async function sendZip(file) {
+  if (sendingZip) return;
+  sendingZip=true;
+  clearTimeout(partTimer);
+  const status=el('parts-status');
+  const show=text=>{status.hidden=false;status.textContent=text;};
+  el('scan').disabled=el('upload').disabled=true;selectionCount();
+  try {
+    show('Preparando o envio de '+file.name+'…');
+    const {id,chunk}=await sessionRequest('parts',{action:'upload',name:file.name,size:file.size});
+    for (let offset=0;offset<file.size;) {
+      show('Enviando '+file.name+' · '+Math.floor(offset/file.size*100)+'%. Mantenha esta página aberta.');
+      offset=await sendPart(id,offset,file.slice(offset,offset+chunk));
+    }
+    sendingZip=false;
+    await partAction({action:'import',id});
+  } catch(e) {
+    show(e.message);
+    el('scan').disabled=el('upload').disabled=false;selectionCount();
+  } finally { sendingZip=false; }
+}
+el('upload').onclick=()=>el('upload-file').click();
+el('upload-file').onchange=()=>{
+  const file=el('upload-file').files[0];
+  el('upload-file').value='';
+  if (file) void sendZip(file);
+};
+window.addEventListener('beforeunload',e=>{ if (sendingZip) e.preventDefault(); });
 el('join-save').onclick=()=>{
   const title=el('join-title').value.trim();
   if(!title){el('join-title').focus();return;}

@@ -1,6 +1,7 @@
 import { changeCampaign, listCampaigns, overlay, reconcileCampaigns } from './campaigns.js';
 import { refreshVideos } from './session_youtube.js';
 import { partsRequest } from './audio_parts.js';
+import { appendUpload } from './craig_upload.js';
 import { sessionRemoval } from './session_removal.js';
 import { steps, enqueueRecording, exclusive, prepareServerArchive } from './session_actions.js';
 import { manageZip } from './recording_zip.js';
@@ -375,6 +376,10 @@ async function route(req, res) {
   if (req.method === 'GET' && path === '/api/connectors') return json(res, 200, await publicConnectors(account));
   if (req.method !== 'POST') return json(res, 405, { error: 'Método indisponível.' });
   if (req.headers.origin !== origin) return json(res, 403, { error: 'Origem inválida.' });
+  if (path === '/api/sessions/upload') {
+    if (req.headers['content-type'] !== 'application/octet-stream') throw new Error('Envie o arquivo em partes.');
+    return json(res, 200, await appendUpload(account.id, url.searchParams.get('id'), Number(url.searchParams.get('offset')), req));
+  }
   const data = await body(req);
   if (path === '/api/campaigns') {
     const saved=await changeCampaign(pool,account,podcastConfig,data,catalog);

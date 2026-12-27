@@ -4,6 +4,7 @@
 
 - A perda de conexão com o PostgreSQL, como em um reinício do banco, não derruba mais o servidor. Ele reconecta na consulta seguinte.
 - Em Gravações, Jogadores e nicks liga cada jogador aos usuários e ao ID do Discord, sem depender da PIA do computador.
+- Em Gravações, Enviar ZIP do Craig transforma um arquivo do computador em uma sessão pronta para processar.
 
 ### 0009 — Changelog e guias de uso no site da PIA Server
 

@@ -99,6 +99,12 @@ no Drive evita duplicatas. Alterar o nome no Drive e repetir a busca atualiza
 a referência. O lápis na tabela altera o título da sessão. Uma substituição do
 conteúdo deve ser importada com outro ID.
 
+Enviar ZIP do Craig importa um arquivo que está no computador. O navegador manda
+partes de 4 MiB por POST /api/sessions/upload e repete a parte se a conexão cair.
+O servidor confere o projeto, o canal e se a gravação já existe, salva o ZIP na
+pasta do Drive do bot e cria a sessão sem iniciar o processamento. O limite é de
+8 GiB, com um envio por conta. Envios parados por uma hora são descartados.
+
 Selecione de 2 a 12 gravações ainda não processadas no mesmo canal, bot e pasta.
 Unir gravações cria outro ZIP no Drive com um ID próprio. Ordene as partes
 antes de confirmar. O modo com horários mantém os intervalos reais e bloqueia
