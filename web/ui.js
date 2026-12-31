@@ -1523,6 +1523,113 @@ async function refreshConnectors(selectedId = input('storage-account')) {
   await storageFields();
 }
 
+function renderTravelrpgState(data) {
+  const statusEl = element('travelrpg-status');
+  const emptyEl = element('travelrpg-empty');
+  const linkedEl = element('travelrpg-linked');
+  const stateEl = element('travelrpg-state');
+  const summaryEl = element('travelrpg-summary');
+  const enabledEl = element('travelrpg-enabled');
+  const feedbackEl = element('travelrpg-feedback');
+  const unlinkBtn = element('travelrpg-unlink');
+
+  feedbackEl.textContent = '';
+  feedbackEl.hidden = true;
+  statusEl.textContent = '';
+  statusEl.hidden = true;
+
+  if (!data?.linked) {
+    stateEl.textContent = '';
+    emptyEl.hidden = false;
+    linkedEl.hidden = true;
+    enabledEl.checked = false;
+    enabledEl.disabled = true;
+    unlinkBtn.disabled = true;
+    return;
+  }
+
+  const enabled = Boolean(data.enabled);
+  stateEl.textContent = enabled ? '· ativo' : '· pausado';
+  emptyEl.hidden = true;
+  linkedEl.hidden = false;
+
+  const hint = data.travelUserHint || 'Conta TravelRPG';
+  const linkedDate = data.linkedAt ? new Date(data.linkedAt).toLocaleDateString('pt-BR') : '';
+  summaryEl.textContent = linkedDate
+    ? `Conta vinculada: ${hint} · vinculada em ${linkedDate}`
+    : `Conta vinculada: ${hint}`;
+
+  enabledEl.checked = enabled;
+  enabledEl.disabled = false;
+  unlinkBtn.disabled = false;
+}
+
+async function refreshTravelrpg() {
+  const statusEl = element('travelrpg-status');
+  const emptyEl = element('travelrpg-empty');
+  const linkedEl = element('travelrpg-linked');
+  const enabledEl = element('travelrpg-enabled');
+  const unlinkBtn = element('travelrpg-unlink');
+  statusEl.textContent = 'Carregando integração com TravelRPG…';
+  statusEl.hidden = false;
+  emptyEl.hidden = true;
+  linkedEl.hidden = true;
+  enabledEl.disabled = true;
+  unlinkBtn.disabled = true;
+  try {
+    const data = await api('integrations/travelrpg');
+    renderTravelrpgState(data);
+  } catch {
+    statusEl.textContent = 'Não foi possível carregar a integração com TravelRPG.';
+    statusEl.hidden = false;
+  }
+}
+
+element('travelrpg-enabled').onchange = async () => {
+  const checkbox = element('travelrpg-enabled');
+  const feedbackEl = element('travelrpg-feedback');
+  const nextEnabled = checkbox.checked;
+  const previous = !nextEnabled;
+  checkbox.disabled = true;
+  feedbackEl.textContent = '';
+  feedbackEl.hidden = true;
+  try {
+    await api('integrations/travelrpg', { enabled: nextEnabled });
+    element('travelrpg-state').textContent = nextEnabled ? '· ativo' : '· pausado';
+    say(nextEnabled ? 'Integração com TravelRPG ativada.' : 'Integração com TravelRPG pausada.');
+  } catch {
+    checkbox.checked = previous;
+    const msg = 'Não foi possível atualizar a integração com TravelRPG. Tente novamente.';
+    feedbackEl.textContent = msg;
+    feedbackEl.hidden = false;
+    say(msg);
+  } finally {
+    checkbox.disabled = false;
+  }
+};
+
+on('travelrpg-unlink', async () => {
+  const confirmed = await confirmDiscordAction(
+    'Desvincular TravelRPG?',
+    'O TravelRPG perderá acesso imediato à sua conta PIA para novas gravações. Você poderá vincular novamente pelo TravelRPG quando quiser.',
+    'Desvincular',
+  );
+  if (!confirmed) return;
+  const feedbackEl = element('travelrpg-feedback');
+  feedbackEl.textContent = '';
+  feedbackEl.hidden = true;
+  try {
+    await api('integrations/travelrpg/unlink', {});
+    renderTravelrpgState({ linked: false });
+    say('Vínculo com TravelRPG removido.');
+  } catch {
+    const msg = 'Não foi possível atualizar a integração com TravelRPG. Tente novamente.';
+    feedbackEl.textContent = msg;
+    feedbackEl.hidden = false;
+    say(msg);
+  }
+});
+
 async function removeAccount(provider, id, confirmMessage = 'Remover este conector da sua conta?', successMessage = 'Conector removido.') {
   if (!window.confirm(confirmMessage)) return;
   await api('connectors/remove', { provider, id });
@@ -1629,6 +1736,7 @@ function selectConnector(id) {
   if (id !== 'discord') leaveDiscordConnector();
   else if (discordIsActive()) showDiscordFolderPaths();
   if (id !== 'storage') storageSecret.hide();
+  if (id === 'travelrpg') void refreshTravelrpg();
   for (const control of document.querySelectorAll('[data-connector]'))
     control.setAttribute('aria-pressed', String(control.dataset.connector === id));
   for (const panel of document.querySelectorAll('[data-connector-panel]'))
