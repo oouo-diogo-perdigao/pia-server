@@ -50,6 +50,7 @@ import { sunoAdminRoute } from './suno_client.js';
 import { recoverSunoJobs, sunoJobsRoute } from './suno_jobs.js';
 import { sunoAudioRoute } from './suno_audio.js';
 import { cleanupOrphanTemp } from './cleanup_tmp.js';
+import { getIntegrationStatus, setIntegrationEnabled, unlinkIntegration } from './travelrpg.js';
 import {
   ADMIN_VPN_ERROR,
   accountStatusFlags,
@@ -397,6 +398,9 @@ async function route(req, res) {
   if (req.method === 'GET' && path === '/api/devices') return json(res, 200, await devices(account));
   if (req.method === 'GET' && path === '/api/secretary') return json(res, 200, await preferences(account));
   if (req.method === 'GET' && path === '/api/connectors') return json(res, 200, await publicConnectors(account));
+  if (req.method === 'GET' && path === '/api/integrations/travelrpg') {
+    return json(res, 200, await getIntegrationStatus(account, { workerReady: podcastWorkerReady }));
+  }
   if (req.method !== 'POST') return json(res, 405, { error: 'Método indisponível.' });
   if (req.headers.origin !== origin) return json(res, 403, { error: 'Origem inválida.' });
   if (path === '/api/sessions/upload') {
@@ -533,6 +537,12 @@ async function route(req, res) {
   }
   // Spike T10: tools/list de uma conta Suno conectada (só admin; sem tokens).
   if (path === '/api/admin/suno/spike') return json(res, 200, await sunoAdminRoute(account, path, data));
+  if (path === '/api/integrations/travelrpg') {
+    return json(res, 200, await setIntegrationEnabled(account, data.enabled, { workerReady: podcastWorkerReady }));
+  }
+  if (path === '/api/integrations/travelrpg/unlink') {
+    return json(res, 200, await unlinkIntegration(account));
+  }
   return json(res, 404, { error: 'Rota não encontrada.' });
 }
 
