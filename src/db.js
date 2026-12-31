@@ -305,6 +305,53 @@ export async function migrate() {
     -- Nome da conta Suno no momento da criação do job: o histórico continua mostrando
     -- a conta mesmo depois que ela é apagada (suno_account_id vira NULL pelo SET NULL).
     ALTER TABLE pia_server.music_generations ADD COLUMN IF NOT EXISTS suno_account_name text;
+    CREATE TABLE IF NOT EXISTS pia_server.travelrpg_link_requests (
+      digest text PRIMARY KEY,
+      travelrpg_user_id text NOT NULL,
+      travel_user_hint text NOT NULL,
+      state text NOT NULL,
+      code_digest text UNIQUE,
+      code_expires timestamptz,
+      account_id bigint REFERENCES pia_server.accounts(id) ON DELETE CASCADE,
+      used_at timestamptz,
+      expires timestamptz NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS pia_server.travelrpg_links (
+      id uuid PRIMARY KEY,
+      account_id bigint NOT NULL REFERENCES pia_server.accounts(id) ON DELETE CASCADE,
+      travelrpg_user_id text NOT NULL,
+      travel_user_hint text NOT NULL,
+      enabled boolean NOT NULL DEFAULT true,
+      linked_at timestamptz NOT NULL DEFAULT now(),
+      revoked_at timestamptz
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS travelrpg_links_active_account
+      ON pia_server.travelrpg_links(account_id) WHERE revoked_at IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS travelrpg_links_active_user
+      ON pia_server.travelrpg_links(travelrpg_user_id) WHERE revoked_at IS NULL;
+    CREATE TABLE IF NOT EXISTS pia_server.travelrpg_jobs (
+      job_id uuid PRIMARY KEY,
+      link_id uuid NOT NULL REFERENCES pia_server.travelrpg_links(id) ON DELETE CASCADE,
+      account_id bigint NOT NULL REFERENCES pia_server.accounts(id) ON DELETE CASCADE,
+      travelrpg_user_id text NOT NULL,
+      status text NOT NULL CHECK (status IN ('queued', 'processing', 'completed', 'skipped', 'failed')),
+      request_payload jsonb NOT NULL,
+      sealed_urls text,
+      callback_url text NOT NULL,
+      progress_payload jsonb,
+      final_payload jsonb,
+      callback_status text NOT NULL DEFAULT 'none' CHECK (callback_status IN ('none', 'pending', 'delivered', 'exhausted')),
+      callback_attempts integer NOT NULL DEFAULT 0,
+      callback_next_at timestamptz,
+      callback_expires_at timestamptz,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS travelrpg_jobs_pending_idx
+      ON pia_server.travelrpg_jobs(created_at) WHERE status IN ('queued', 'processing');
+    CREATE INDEX IF NOT EXISTS travelrpg_jobs_callback_idx
+      ON pia_server.travelrpg_jobs(callback_next_at) WHERE callback_status = 'pending';
   `);
   await pool.query('INSERT INTO pia_server.accounts(email,admin) VALUES($1,true) ON CONFLICT(email) DO UPDATE SET admin=true', [email]);
 }

@@ -25,7 +25,7 @@ export function requireConfirmation(review,input,now=Date.now()) {
     throw new Error('Digite o nome exato da sessão ou reabra a confirmação.');
 }
 
-async function clearWorker(account,recordingId) {
+export async function clearWorker(account,recordingId) {
   const ctx=JSON.parse(process.env.PIA_PODCAST_APP_CONTEXT);
   const body=JSON.stringify({account:String(account.id),recordingId});
   await new Promise((resolve,reject)=>{
