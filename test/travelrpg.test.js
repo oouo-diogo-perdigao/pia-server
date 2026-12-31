@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { createServer as createHttpsServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -11,6 +13,7 @@ process.env.PIA_ENCRYPTION_KEY ||= '11'.repeat(32);
 process.env.PIA_ADMIN_EMAIL ||= 'admin@example.invalid';
 
 const { migrate, pool } = await import('../src/db.js');
+const { callWorker } = await import('../src/legacy_sessions.js');
 const {
   approve,
   createTravelRpgService,
@@ -305,6 +308,7 @@ test('runner: completed, skipped, failed, idempotência, sigilo de URLs, retomad
 
   const service = createTravelRpgService({
     workerReady: () => true,
+    useRemoteWorker: () => true,
     workRoot,
     now: () => nowMs,
     busy: async () => busyFlag,
@@ -447,6 +451,7 @@ test('isTravelRpgWorkerReady exige https e certificado TLS legível; 503 não ti
   let attempts = 0;
   const service = createTravelRpgService({
     workerReady: () => isTravelRpgWorkerReady({ baseReady: true, appContextRaw: httpsCtx, certPath }),
+    useRemoteWorker: () => true,
     workRoot,
     now: () => nowMs,
     downloadArchive: async (_u, dest) => writeFileSync(dest, 'zip'),
@@ -478,4 +483,113 @@ test('isTravelRpgWorkerReady exige https e certificado TLS legível; 503 não ti
   await service.tick();
   const jobDone = await callS2s(service, 'GET', `/s2s/travelrpg/jobs/${jobId}`, undefined, { nowSec: Math.floor(nowMs / 1000) });
   assert.equal(jobDone.json().status, 'completed');
+});
+
+test('callWorker com ZIP em HTTPS local (200, 503 sem corpo, queda no meio) e chamada sem ZIP', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pia-https-worker-'));
+  const keyPath = join(dir, 'key.pem');
+  const certPath = join(dir, 'cert.pem');
+  const zipPath = join(dir, 'session.zip');
+  const zipBytes = Buffer.from('PK\x03\x04fake-zip-content-for-streaming');
+  writeFileSync(zipPath, zipBytes);
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath,
+    '-days', '1', '-nodes', '-subj', '/CN=127.0.0.1',
+    '-addext', 'subjectAltName=IP:127.0.0.1',
+  ], { stdio: 'ignore' });
+
+  let mode = '200';
+  let sawExpect = null;
+  let receivedBody = Buffer.alloc(0);
+
+  const { readFileSync } = await import('node:fs');
+  const server = createHttpsServer({ key: readFileSync(keyPath), cert: readFileSync(certPath) }, (req, res) => {
+    sawExpect = req.headers.expect || null;
+    receivedBody = Buffer.alloc(0);
+    const chunks = [];
+    req.on('data', (chunk) => {
+      chunks.push(chunk);
+      if (mode === 'drop') {
+        req.socket.destroy();
+      }
+    });
+    req.on('end', () => {
+      receivedBody = Buffer.concat(chunks);
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+      res.write(JSON.stringify({ event: 'stage', stage: 'Mixar áudio', index: 2 }) + '\n');
+      res.write(JSON.stringify({ event: 'progress', phase: 'transcribe', percent: 75 }) + '\n');
+      res.write(JSON.stringify({ event: 'result', result: { status: 'completed', recordingId: 'r1', episode: {}, artifacts: {} } }) + '\n');
+      res.end();
+    });
+  });
+
+  server.on('checkContinue', (req, res) => {
+    sawExpect = req.headers.expect || null;
+    if (mode === '503') {
+      receivedBody = Buffer.alloc(0);
+      res.writeHead(503);
+      res.end();
+      return;
+    }
+    res.writeContinue();
+    server.emit('request', req, res);
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const prevCtx = process.env.PIA_PODCAST_APP_CONTEXT;
+  process.env.PIA_PODCAST_APP_CONTEXT = JSON.stringify({
+    url: `https://127.0.0.1:${port}`,
+    token: 'tok-test',
+    model: 'm',
+    max_upload_bytes: 1000,
+  });
+
+  t.after(async () => {
+    if (prevCtx === undefined) delete process.env.PIA_PODCAST_APP_CONTEXT;
+    else process.env.PIA_PODCAST_APP_CONTEXT = prevCtx;
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 1) 200 com ZIP + Expect: 100-continue + evento stage e progress
+  mode = '200';
+  const stages = [];
+  const progresses = [];
+  const res200 = await callWorker('prepare', { recordingId: 'r1', archive: 'session.zip' }, {
+    archivePath: zipPath,
+    caPath: certPath,
+    onStage: (e) => stages.push(e),
+    onProgress: (e) => progresses.push(e),
+  });
+  assert.equal(sawExpect, '100-continue');
+  assert.equal(res200.status, 'completed');
+  assert.equal(stages[0].stage, 'Mixar áudio');
+  assert.equal(progresses[0].percent, 75);
+  const nl = receivedBody.indexOf('\n');
+  const jsonLen = Number(receivedBody.subarray(0, nl).toString('utf8'));
+  const parsedMeta = JSON.parse(receivedBody.subarray(nl + 1, nl + 1 + jsonLen).toString('utf8'));
+  assert.equal(parsedMeta.action, 'prepare');
+  assert.deepEqual(receivedBody.subarray(nl + 1 + jsonLen), zipBytes);
+
+  // 2) 503 antes de enviar o corpo
+  mode = '503';
+  await assert.rejects(
+    () => callWorker('prepare', { recordingId: 'r2', archive: 'session.zip' }, { archivePath: zipPath, caPath: certPath }),
+    (err) => err.worker === 'busy',
+  );
+  assert.equal(receivedBody.length, 0);
+
+  // 3) Queda de conexão no meio
+  mode = 'drop';
+  await assert.rejects(
+    () => callWorker('prepare', { recordingId: 'r3', archive: 'session.zip' }, { archivePath: zipPath, caPath: certPath }),
+    (err) => err.worker === 'offline',
+  );
+
+  // 4) Chamada sem ZIP (como hoje, sem Expect: 100-continue)
+  mode = '200';
+  const resNoZip = await callWorker('separate', { audio: 'a.mp3' }, { caPath: certPath });
+  assert.equal(sawExpect, null);
+  assert.equal(resNoZip.status, 'completed');
 });

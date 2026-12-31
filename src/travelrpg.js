@@ -409,7 +409,9 @@ function validateJobSubmission(data) {
 
 export function createTravelRpgService({
   db = pool,
+  worker,
   call = defaultCallWorker,
+  useRemoteWorker = () => isTravelRpgWorkerReady({ baseReady: true }),
   workerReady = () => false,
   exclusive = (fn) => fn(),
   busy = async () => false,
@@ -608,35 +610,42 @@ export function createTravelRpgService({
       await emitProgress({ stage: lastStage, stageIndex: lastStageIndex, phase: 'extract', percent: 0 });
 
       let result;
-      remoteCleanupNeeded = true;
+      remoteCleanupNeeded = Boolean(useRemoteWorker());
+      const preparePayload = {
+        recordingId: job.job_id,
+        archive: archivePath,
+        workDir,
+        account: { id: String(job.account_id) },
+        travelrpg: {
+          room: payload.room,
+          session: payload.session,
+          metadata: payload.input.metadata,
+          uploadUrls: urls.uploadUrls,
+        },
+      };
+      const onStage = async (stageOrEvent, index) => {
+        const stage = typeof stageOrEvent === 'string' ? stageOrEvent : stageOrEvent?.stage;
+        const idx = Number.isInteger(index) ? index : (Number.isInteger(stageOrEvent?.stageIndex) ? stageOrEvent.stageIndex : stageOrEvent?.index);
+        if (typeof stage === 'string') lastStage = stage.slice(0, 200);
+        if (Number.isInteger(idx)) lastStageIndex = idx;
+        const phase = WORKER_PHASES[lastStageIndex] || 'extract';
+        const percent = Math.min(99, Math.max(0, Math.round(((lastStageIndex + 1) / WORKER_PHASES.length) * 100)));
+        await emitProgress({ stage: lastStage, stageIndex: lastStageIndex, phase, percent });
+      };
+      const onProgress = async (event) => {
+        if (typeof event?.stage === 'string') lastStage = event.stage.slice(0, 200);
+        if (Number.isInteger(event?.index)) lastStageIndex = event.index;
+        else if (Number.isInteger(event?.stageIndex)) lastStageIndex = event.stageIndex;
+        const phase = typeof event?.phase === 'string' ? event.phase : (WORKER_PHASES[lastStageIndex] || 'extract');
+        const percent = Number.isFinite(event?.percent)
+          ? Math.min(99, Math.max(0, Math.round(event.percent)))
+          : Math.min(99, Math.max(0, Math.round(((lastStageIndex + 1) / WORKER_PHASES.length) * 100)));
+        await emitProgress({ stage: lastStage, stageIndex: lastStageIndex, phase, percent });
+      };
       try {
-        result = await call(
-          'prepare',
-          {
-            recordingId: job.job_id,
-            archive: archivePath,
-            workDir,
-            account: { id: String(job.account_id) },
-            travelrpg: {
-              room: payload.room,
-              session: payload.session,
-              metadata: payload.input.metadata,
-              uploadUrls: urls.uploadUrls,
-            },
-          },
-          {
-            onProgress: async (event) => {
-              if (typeof event?.stage === 'string') lastStage = event.stage.slice(0, 200);
-              if (Number.isInteger(event?.index)) lastStageIndex = event.index;
-              else if (Number.isInteger(event?.stageIndex)) lastStageIndex = event.stageIndex;
-              const phase = typeof event?.phase === 'string' ? event.phase : (WORKER_PHASES[lastStageIndex] || 'extract');
-              const percent = Number.isFinite(event?.percent)
-                ? Math.min(99, Math.max(0, Math.round(event.percent)))
-                : Math.min(99, Math.max(0, Math.round(((lastStageIndex + 1) / WORKER_PHASES.length) * 100)));
-              await emitProgress({ stage: lastStage, stageIndex: lastStageIndex, phase, percent });
-            },
-          },
-        );
+        result = remoteCleanupNeeded
+          ? await call('prepare', preparePayload, { archivePath, onStage, onProgress })
+          : await worker.prepare(preparePayload, { onStage, onProgress });
       } catch (error) {
         if (isWorkerTransientError(error)) {
           await db.query(

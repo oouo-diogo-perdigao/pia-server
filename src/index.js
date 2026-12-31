@@ -672,6 +672,8 @@ const legacySessions = createLegacySessions({ pool, readCatalog: catalog, listCa
     }
   } });
 const travelRpg = createTravelRpgService({
+  worker: podcastWorker,
+  useRemoteWorker: () => isTravelRpgWorkerReady({ baseReady: true }),
   workerReady: () => isTravelRpgWorkerReady({ baseReady: podcastWorkerReady }),
   exclusive: serverRecording.exclusive,
   busy: hasActiveRecording,
