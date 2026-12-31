@@ -40,6 +40,7 @@ import { receiveMedia } from './media.js';
 import { accessToken, botCredential, hasGoogleDriveAccess, isConnectorCallback, isSecondaryGoogle, migrateConnectorRows, oauthFinish, oauthStart, publicConnectors, registry, removeConnector, runtime, saveConnector, splitProfile, storageCredential, testConnector } from './connectors.js';
 import { renderOAuthCallback } from './oauth_callback.js';
 import { authorizationPage } from './auth_page.js';
+import { handleTravelrpgAuthorize } from './travelrpg_web.js';
 import { helpFiles } from './help_pages.js';
 import { legalFiles } from './legal.js';
 import { publicResponse, sendPublic } from './public_files.js';
@@ -50,6 +51,7 @@ import { sunoAdminRoute } from './suno_client.js';
 import { recoverSunoJobs, sunoJobsRoute } from './suno_jobs.js';
 import { sunoAudioRoute } from './suno_audio.js';
 import { cleanupOrphanTemp } from './cleanup_tmp.js';
+import { approve, createTravelRpgService, deny, getIntegrationStatus, isTravelRpgWorkerReady, linkRequest, setIntegrationEnabled, unlinkIntegration } from './travelrpg.js';
 import {
   ADMIN_VPN_ERROR,
   accountStatusFlags,
@@ -69,6 +71,7 @@ const publicFiles = new Map([
   ['/catalog.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/catalog.js', import.meta.url))]],
   ['/ui.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/ui.js', import.meta.url))]],
   ['/oauth-callback.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/oauth-callback.js', import.meta.url))]],
+  ['/auth-form.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/auth-form.js', import.meta.url))]],
   ['/pia.svg', ['image/svg+xml', readFileSync(new URL('../web/pia.svg', import.meta.url))]],
   ['/secretary.svg', ['image/svg+xml', readFileSync(new URL('../web/secretary.svg', import.meta.url))]],
   ['/login.css', ['text/css; charset=utf-8', readFileSync(new URL('../web/login.css', import.meta.url))]],
@@ -213,6 +216,22 @@ async function route(req, res) {
     // Formulário (GET) leva a frase de aceite do RF05; o resultado (POST) só os links.
     return authorizationPage(res, 'Vincular Discord à PIA', content, req.method === 'GET' ? 'aceite' : 'links');
   }
+  const travelrpgAuth = /^\/integrations\/travelrpg\/authorize\/([A-Za-z0-9_-]{16,128})(\/login)?$/.exec(path);
+  if (travelrpgAuth) {
+    const [, token, login] = travelrpgAuth;
+    return handleTravelrpgAuthorize(req, res, {
+      token,
+      login,
+      origin,
+      begin,
+      identify,
+      cookie,
+      rawBody,
+      linkRequest,
+      approve,
+      deny,
+    });
+  }
   if (req.method === 'POST' && path === '/device/login/start') {
     const result = beginDeviceLogin(await body(req, 2048));
     return json(res, 200, { ...result, url: origin + '/auth/device/' + result.id });
@@ -333,6 +352,7 @@ async function route(req, res) {
     if (req.method !== 'POST') return json(res, 405, { error: 'Use POST.' });
     return mcp(await body(req), account, res);
   }
+  if (path.startsWith('/s2s/travelrpg') && await travelRpg.handleS2s(req, res, url, { origin })) return;
   if (!path.startsWith('/api/')) return json(res, 404, { error: 'Rota não encontrada.' });
   const session = cookie(req, '__Host-pia_session');
   const account = await identify(session, 'web');
@@ -397,6 +417,11 @@ async function route(req, res) {
   if (req.method === 'GET' && path === '/api/devices') return json(res, 200, await devices(account));
   if (req.method === 'GET' && path === '/api/secretary') return json(res, 200, await preferences(account));
   if (req.method === 'GET' && path === '/api/connectors') return json(res, 200, await publicConnectors(account));
+  if (req.method === 'GET' && path === '/api/integrations/travelrpg') {
+    return json(res, 200, await getIntegrationStatus(account, {
+      workerReady: isTravelRpgWorkerReady({ baseReady: podcastWorkerReady }),
+    }));
+  }
   if (req.method !== 'POST') return json(res, 405, { error: 'Método indisponível.' });
   if (req.headers.origin !== origin) return json(res, 403, { error: 'Origem inválida.' });
   if (path === '/api/sessions/upload') {
@@ -533,6 +558,14 @@ async function route(req, res) {
   }
   // Spike T10: tools/list de uma conta Suno conectada (só admin; sem tokens).
   if (path === '/api/admin/suno/spike') return json(res, 200, await sunoAdminRoute(account, path, data));
+  if (path === '/api/integrations/travelrpg') {
+    return json(res, 200, await setIntegrationEnabled(account, data.enabled, {
+      workerReady: isTravelRpgWorkerReady({ baseReady: podcastWorkerReady }),
+    }));
+  }
+  if (path === '/api/integrations/travelrpg/unlink') {
+    return json(res, 200, await unlinkIntegration(account));
+  }
   return json(res, 404, { error: 'Rota não encontrada.' });
 }
 
@@ -656,6 +689,11 @@ const legacySessions = createLegacySessions({ pool, readCatalog: catalog, listCa
       await pool.query('UPDATE pia_server.session_sources SET rss_pending=true WHERE account_id=$1', [account.id]);
     }
   } });
+const travelRpg = createTravelRpgService({
+  workerReady: () => isTravelRpgWorkerReady({ baseReady: podcastWorkerReady }),
+  exclusive: serverRecording.exclusive,
+  busy: hasActiveRecording,
+});
 async function reconcile() {
   const { rows: links } = await pool.query('SELECT * FROM pia_server.discord_guild_links');
   const { rows: bots } = await pool.query('SELECT * FROM pia_server.discord_bots');
@@ -779,6 +817,7 @@ await migrateCatalog(pool);
 await migrateConnectorRows();
 // Jobs do Suno que estavam na fila ou rodando viram interrupted; nunca refazem tools/call.
 await recoverSunoJobs();
+await travelRpg.recover();
 // Restos de mídia e de gravações já enviadas; nunca lança nem toca na fila de gravação.
 await cleanupOrphanTemp();
 const server = createServer((req, res) => {
@@ -794,7 +833,7 @@ server.listen(Number(process.env.PORT || 8787), '0.0.0.0');
 async function loop() {
   try { await reconcile(); }
   catch { console.error('Falha ao atualizar o estado do serviço.'); }
-  finally { if (!closing) { void legacySessions.tick(); tick = setTimeout(loop, 5000); } }
+  finally { if (!closing) { void legacySessions.tick(); void travelRpg.tick(); tick = setTimeout(loop, 5000); } }
 }
 void loop();
 

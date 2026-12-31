@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Integração com o TravelRPG (0055): vínculo de conta PIA via tela de autorização (`/integrations/travelrpg/authorize/:token`), gerenciamento na aba Conectores → TravelRPG (status, ativação/pausa e desvínculo), endpoints S2S `/s2s/travelrpg/*` com assinatura HMAC-SHA256 e processamento de sessões de voz (`travelrpg-voice`) no worker sem exigir bucket nem PIA Pro, com `output.transcribe: false` para receber só o MP3, mantendo intactos os fluxos do Discord e desktop.
 - Em Gravações, Separar falas processa sessões antigas que só têm o áudio integral. Você ouve um trecho de cada voz, confirma quem é, revisa o resumo e a transcrição e só então publica SRT, VTT, TXT e resumo. O MP3 não muda.
 - Em Separar falas, a PIA pode guardar a voz de quem concordou para sugerir os nomes nos próximos episódios. Cada voz pode ser apagada na mesma janela.
 - Política de Privacidade 2.0: podcast das sessões, e-mail da conta público no RSS e perfis de voz com consentimento.

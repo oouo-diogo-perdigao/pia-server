@@ -375,6 +375,7 @@
       {{connector:storage}}
       {{connector:discord}}
       {{connector:taverns}}
+      {{connector:travelrpg}}
     </div>
     <div class="connector-panel" data-connector-panel="google"><h3>Google</h3>
       <ul id="google-accounts"></ul>
@@ -463,6 +464,18 @@
       <button id="taverns-save-destination" type="button" disabled>Salvar destino</button>
       <button id="taverns-test" type="button" disabled>Enviar mensagem de teste</button>
       <button id="taverns-remove" type="button">Remover bot</button>
+    </div>
+    <div class="connector-panel" data-connector-panel="travelrpg" hidden><h3>TravelRPG <span id="travelrpg-state"></span></h3>
+      <p id="travelrpg-status" role="status">Carregando integração com TravelRPG…</p>
+      <div id="travelrpg-empty" hidden>
+        <p>Nenhuma conta do TravelRPG vinculada. Para conectar, inicie o vínculo nas configurações da sua conta no TravelRPG.</p>
+      </div>
+      <div id="travelrpg-linked" hidden>
+        <p id="travelrpg-summary"></p>
+        <label class="settings-check"><input type="checkbox" id="travelrpg-enabled"> Permitir gravações e processamento do TravelRPG</label>
+        <p id="travelrpg-feedback" role="alert" hidden></p>
+        <button id="travelrpg-unlink" type="button">Desvincular TravelRPG</button>
+      </div>
     </div>
   </section>
   {{help-section}}

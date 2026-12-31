@@ -1,7 +1,7 @@
 // Sessões antigas que só têm o áudio integral. O serviço de áudio separa as falas por voz, a pessoa
 // confere quem é cada um, e os arquivos saem no formato de uma sessão com faixas separadas.
 import {randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {createReadStream,readFileSync,statSync} from 'node:fs';
 import {request as https} from 'node:https';
 import {listPeople} from './podcast_people.js';
 import {hash} from './state.js';
@@ -89,20 +89,31 @@ export function validateNames(names,count) {
   return result;
 }
 
-export function callWorker(action,payload,{onProgress,idleMs=45*60000}={}) {
+export function callWorker(action,payload,{onProgress,onStage,archivePath,idleMs=45*60000,caPath='/run/podcast-client/tls.crt'}={}) {
   const context = JSON.parse(process.env.PIA_PODCAST_APP_CONTEXT);
   const text = Buffer.from(JSON.stringify({action,...payload}));
   const head = Buffer.from(text.length+'\n');
+  const fileSize = archivePath ? statSync(archivePath).size : 0;
+  const totalLength = head.length+text.length+fileSize;
+  const headers = {Authorization:'Bearer '+context.token,'Content-Length':totalLength};
+  if (archivePath) headers.Expect = '100-continue';
   return new Promise((resolve,reject)=>{
-    const fail = (code,detail) => reject(Object.assign(new Error('Falha no serviço de áudio.'),{worker:code,detail}));
-    const req = https(new URL('/job',context.url),{method:'POST',timeout:idleMs,ca:readFileSync('/run/podcast-client/tls.crt'),
-      headers:{Authorization:'Bearer '+context.token,'Content-Length':head.length+text.length}},res=>{
-      if (res.statusCode===503) { res.resume(); return fail('busy'); }
+    let settled = false;
+    let stream;
+    const fail = (code,detail) => {
+      if (settled) return;
+      settled = true;
+      stream?.destroy();
+      reject(Object.assign(new Error('Falha no serviço de áudio.'),{worker:code,detail}));
+    };
+    const req = https(new URL('/job',context.url),{method:'POST',timeout:idleMs,ca:readFileSync(caPath),headers},res=>{
+      if (res.statusCode===503) { res.resume(); req.destroy(); return fail('busy'); }
       let rest = '', result, diagnostic;
       const read = line => {
         if (!line) return;
         const event = JSON.parse(line);
         if (event.event==='progress') onProgress?.(event);
+        else if (event.event==='stage') onStage?.(event);
         else if (event.event==='result') result = event.result;
         else if (event.event==='error') diagnostic ??= event.diagnostic || {};
       };
@@ -116,11 +127,21 @@ export function callWorker(action,payload,{onProgress,idleMs=45*60000}={}) {
       res.on('end',()=>{
         try { read(rest); } catch { return fail('offline'); }
         if (diagnostic) return fail('failed',diagnostic);
-        if (result) resolve(result); else fail('offline');
+        if (result) { settled = true; resolve(result); } else fail('offline');
       });
     });
     req.on('timeout',()=>req.destroy()).on('error',()=>fail('offline'));
-    req.end(Buffer.concat([head,text]));
+    if (!archivePath) {
+      req.end(Buffer.concat([head,text]));
+    } else {
+      req.on('continue',()=>{
+        if (settled) return;
+        req.write(Buffer.concat([head,text]));
+        stream = createReadStream(archivePath);
+        stream.on('error',()=>{ req.destroy(); fail('offline'); });
+        stream.pipe(req);
+      });
+    }
   });
 }
 
