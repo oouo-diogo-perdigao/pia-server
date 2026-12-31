@@ -53,7 +53,7 @@ function renderAuthorizeForm(account, request, target) {
   return (
     '<p>Conta PIA: <strong>' + escapeHtml(account.email) + '</strong></p>' +
     hint +
-    '<p>O TravelRPG poderá enviar gravações de voz para processamento nesta conta PIA.</p>' +
+    '<p>O TravelRPG poderá verificar o vínculo e enviar gravações de voz para processamento nesta conta PIA.</p>' +
     '<form method="post" action="' + target + '" class="pia-auth-actions">' +
     '<button type="submit" name="decision" value="approve">Autorizar vínculo</button> ' +
     '<button type="submit" name="decision" value="deny" class="secondary">Cancelar</button>' +
