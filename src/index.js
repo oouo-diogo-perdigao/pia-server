@@ -71,6 +71,7 @@ const publicFiles = new Map([
   ['/catalog.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/catalog.js', import.meta.url))]],
   ['/ui.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/ui.js', import.meta.url))]],
   ['/oauth-callback.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/oauth-callback.js', import.meta.url))]],
+  ['/auth-form.js', ['text/javascript; charset=utf-8', readFileSync(new URL('../web/auth-form.js', import.meta.url))]],
   ['/pia.svg', ['image/svg+xml', readFileSync(new URL('../web/pia.svg', import.meta.url))]],
   ['/secretary.svg', ['image/svg+xml', readFileSync(new URL('../web/secretary.svg', import.meta.url))]],
   ['/login.css', ['text/css; charset=utf-8', readFileSync(new URL('../web/login.css', import.meta.url))]],

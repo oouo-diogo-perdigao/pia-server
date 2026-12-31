@@ -21,9 +21,24 @@ function redirect303(res, location) {
   res.end();
 }
 
+function travelrpgHomeUrl() {
+  const raw = process.env.PIA_TRAVELRPG_CALLBACK_URL?.trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function invalidRequestPage(res, returnUrl) {
-  const backLink = typeof returnUrl === 'string' && /^https?:\/\//i.test(returnUrl)
-    ? '<p><a href="' + escapeHtml(returnUrl) + '">Voltar ao TravelRPG</a></p>'
+  const candidate = typeof returnUrl === 'string' && /^https?:\/\//i.test(returnUrl)
+    ? returnUrl
+    : travelrpgHomeUrl();
+  const backLink = candidate
+    ? '<p><a href="' + escapeHtml(candidate) + '">Voltar ao TravelRPG</a></p>'
     : '';
   const content =
     '<p class="status-warning">Não foi possível concluir o vínculo. O pedido expirou ou é inválido. Volte ao TravelRPG e tente novamente.</p>' +
@@ -48,7 +63,8 @@ function renderAuthorizeForm(account, request, target) {
     '<button type="submit" name="decision" value="approve">Autorizar vínculo</button> ' +
     '<button type="submit" name="decision" value="deny" class="secondary">Cancelar</button>' +
     '</form>' +
-    '<p><a href="' + target + '/login">Usar outra conta Google</a></p>'
+    '<p><a href="' + target + '/login">Usar outra conta Google</a></p>' +
+    '<script src="/auth-form.js" defer></script>'
   );
 }
 
@@ -106,7 +122,10 @@ export async function handleTravelrpgAuthorize(req, res, {
     }
     const formRaw = await rawBody(req, 4096);
     const params = new URLSearchParams(formRaw.toString('utf8'));
-    const decision = params.get('decision') === 'deny' ? 'deny' : 'approve';
+    const decision = params.get('decision');
+    if (decision !== 'approve' && decision !== 'deny') {
+      return json(res, 400, { error: 'Decisão inválida.' });
+    }
     try {
       const result = decision === 'deny'
         ? await deny(token, account)

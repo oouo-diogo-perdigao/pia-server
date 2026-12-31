@@ -159,6 +159,98 @@ test('autorização TravelRPG: login, renderização, escape, sem Pro, expirado,
     assert.equal(called, false);
     assert.equal(res.statusCode, 403);
   }
+
+  // POST com decisão ausente ou desconhecida retorna 400 e não chama approve/deny
+  for (const body of ['', 'decision=other']) {
+    const res = mockRes();
+    let called = false;
+    await handleTravelrpgAuthorize(mockReq('POST', { body }), res, {
+      ...baseDeps,
+      approve: async () => { called = true; return 'https://example.test'; },
+      deny: async () => { called = true; return 'https://example.test'; },
+    });
+    assert.equal(called, false);
+    assert.equal(res.statusCode, 400);
+  }
+
+  // Link de volta no erro (GET e POST) usa origem de PIA_TRAVELRPG_CALLBACK_URL e omite quando ausente/inválida
+  {
+    const previous = process.env.PIA_TRAVELRPG_CALLBACK_URL;
+    try {
+      process.env.PIA_TRAVELRPG_CALLBACK_URL = 'https://fe-dev.travelrpg.com/integrations/pia';
+      const getRes = mockRes();
+      await handleTravelrpgAuthorize(mockReq('GET'), getRes, {
+        ...baseDeps,
+        linkRequest: async () => { throw new Error('expirado'); },
+      });
+      assert.match(getRes.body, /<a href="https:\/\/fe-dev\.travelrpg\.com">Voltar ao TravelRPG<\/a>/);
+
+      const postRes = mockRes();
+      await handleTravelrpgAuthorize(mockReq('POST', { body: 'decision=approve' }), postRes, {
+        ...baseDeps,
+        approve: async () => { throw new Error('expirado'); },
+      });
+      assert.match(postRes.body, /<a href="https:\/\/fe-dev\.travelrpg\.com">Voltar ao TravelRPG<\/a>/);
+
+      process.env.PIA_TRAVELRPG_CALLBACK_URL = 'not-a-url';
+      const invalidEnvRes = mockRes();
+      await handleTravelrpgAuthorize(mockReq('GET'), invalidEnvRes, {
+        ...baseDeps,
+        linkRequest: async () => { throw new Error('expirado'); },
+      });
+      assert.doesNotMatch(invalidEnvRes.body, /Voltar ao TravelRPG/);
+
+      delete process.env.PIA_TRAVELRPG_CALLBACK_URL;
+      const noEnvRes = mockRes();
+      await handleTravelrpgAuthorize(mockReq('POST', { body: 'decision=deny' }), noEnvRes, {
+        ...baseDeps,
+        deny: async () => { throw new Error('expirado'); },
+      });
+      assert.doesNotMatch(noEnvRes.body, /Voltar ao TravelRPG/);
+    } finally {
+      if (previous === undefined) delete process.env.PIA_TRAVELRPG_CALLBACK_URL;
+      else process.env.PIA_TRAVELRPG_CALLBACK_URL = previous;
+    }
+  }
+});
+
+test('web/auth-form.js bloqueia envio duplo e desabilita botões com "Autorizando…" após submit', async () => {
+  const authFormJs = readFileSync(new URL('../web/auth-form.js', import.meta.url), 'utf8');
+  const approveBtn = { value: 'approve', textContent: 'Autorizar vínculo', disabled: false };
+  const denyBtn = { value: 'deny', textContent: 'Cancelar', disabled: false };
+  let submitHandler = null;
+  const form = {
+    addEventListener(event, handler) {
+      if (event === 'submit') submitHandler = handler;
+    },
+    querySelectorAll(selector) {
+      return selector === 'button' ? [approveBtn, denyBtn] : [];
+    },
+  };
+  runInNewContext(authFormJs, {
+    setTimeout,
+    document: {
+      querySelectorAll: (selector) => (selector === 'form.pia-auth-actions' ? [form] : []),
+    },
+  });
+
+  assert.ok(submitHandler, 'Listener de submit não registrado');
+
+  let firstPrevented = false;
+  submitHandler({ submitter: approveBtn, preventDefault() { firstPrevented = true; } });
+  assert.equal(firstPrevented, false);
+  // Botões ainda habilitados síncronamente para o navegador enviar decision
+  assert.equal(approveBtn.disabled, false);
+
+  let secondPrevented = false;
+  submitHandler({ submitter: approveBtn, preventDefault() { secondPrevented = true; } });
+  assert.equal(secondPrevented, true);
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(approveBtn.disabled, true);
+  assert.equal(denyBtn.disabled, true);
+  assert.equal(approveBtn.textContent, 'Autorizando…');
+  assert.equal(denyBtn.textContent, 'Cancelar');
 });
 
 class Element {
