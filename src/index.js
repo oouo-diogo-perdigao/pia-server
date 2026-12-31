@@ -40,6 +40,7 @@ import { receiveMedia } from './media.js';
 import { accessToken, botCredential, hasGoogleDriveAccess, isConnectorCallback, isSecondaryGoogle, migrateConnectorRows, oauthFinish, oauthStart, publicConnectors, registry, removeConnector, runtime, saveConnector, splitProfile, storageCredential, testConnector } from './connectors.js';
 import { renderOAuthCallback } from './oauth_callback.js';
 import { authorizationPage } from './auth_page.js';
+import { handleTravelrpgAuthorize } from './travelrpg_web.js';
 import { helpFiles } from './help_pages.js';
 import { legalFiles } from './legal.js';
 import { publicResponse, sendPublic } from './public_files.js';
@@ -50,7 +51,7 @@ import { sunoAdminRoute } from './suno_client.js';
 import { recoverSunoJobs, sunoJobsRoute } from './suno_jobs.js';
 import { sunoAudioRoute } from './suno_audio.js';
 import { cleanupOrphanTemp } from './cleanup_tmp.js';
-import { getIntegrationStatus, setIntegrationEnabled, unlinkIntegration } from './travelrpg.js';
+import { approve, deny, getIntegrationStatus, linkRequest, setIntegrationEnabled, unlinkIntegration } from './travelrpg.js';
 import {
   ADMIN_VPN_ERROR,
   accountStatusFlags,
@@ -213,6 +214,22 @@ async function route(req, res) {
     } else return json(res, 403, { error: 'Entre na sua conta PIA e abra o link enviado pelo Discord.' });
     // Formulário (GET) leva a frase de aceite do RF05; o resultado (POST) só os links.
     return authorizationPage(res, 'Vincular Discord à PIA', content, req.method === 'GET' ? 'aceite' : 'links');
+  }
+  const travelrpgAuth = /^\/integrations\/travelrpg\/authorize\/([A-Za-z0-9_-]{16,128})(\/login)?$/.exec(path);
+  if (travelrpgAuth) {
+    const [, token, login] = travelrpgAuth;
+    return handleTravelrpgAuthorize(req, res, {
+      token,
+      login,
+      origin,
+      begin,
+      identify,
+      cookie,
+      rawBody,
+      linkRequest,
+      approve,
+      deny,
+    });
   }
   if (req.method === 'POST' && path === '/device/login/start') {
     const result = beginDeviceLogin(await body(req, 2048));
