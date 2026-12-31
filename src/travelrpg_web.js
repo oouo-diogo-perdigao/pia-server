@@ -47,18 +47,13 @@ function invalidRequestPage(res, returnUrl) {
 }
 
 function renderAuthorizeForm(account, request, target) {
-  const proActive = Boolean(account.pro) && Boolean(account.server_processing);
   const hint = request.travelUserHint
     ? '<p>Conta TravelRPG: <strong>' + escapeHtml(request.travelUserHint) + '</strong></p>'
     : '';
-  const warning = proActive
-    ? ''
-    : '<div class="status-warning" role="status">Sua conta PIA está no Plano Padrão. Você pode vincular agora, mas o processamento de gravações pelo TravelRPG exige o Plano Pro ativo.</div>';
   return (
     '<p>Conta PIA: <strong>' + escapeHtml(account.email) + '</strong></p>' +
     hint +
-    '<p>O TravelRPG poderá verificar seu plano Pro e enviar gravações de voz para processamento nesta conta PIA.</p>' +
-    warning +
+    '<p>O TravelRPG poderá enviar gravações de voz para processamento nesta conta PIA.</p>' +
     '<form method="post" action="' + target + '" class="pia-auth-actions">' +
     '<button type="submit" name="decision" value="approve">Autorizar vínculo</button> ' +
     '<button type="submit" name="decision" value="deny" class="secondary">Cancelar</button>' +

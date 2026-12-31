@@ -1529,8 +1529,6 @@ function renderTravelrpgState(data) {
   const linkedEl = element('travelrpg-linked');
   const stateEl = element('travelrpg-state');
   const summaryEl = element('travelrpg-summary');
-  const planEl = element('travelrpg-plan');
-  const warningEl = element('travelrpg-plan-warning');
   const enabledEl = element('travelrpg-enabled');
   const feedbackEl = element('travelrpg-feedback');
   const unlinkBtn = element('travelrpg-unlink');
@@ -1551,7 +1549,6 @@ function renderTravelrpgState(data) {
   }
 
   const enabled = Boolean(data.enabled);
-  const proActive = Boolean(data.pro) && Boolean(data.serverProcessing);
   stateEl.textContent = enabled ? '· ativo' : '· pausado';
   emptyEl.hidden = true;
   linkedEl.hidden = false;
@@ -1561,16 +1558,6 @@ function renderTravelrpgState(data) {
   summaryEl.textContent = linkedDate
     ? `Conta vinculada: ${hint} · vinculada em ${linkedDate}`
     : `Conta vinculada: ${hint}`;
-
-  if (proActive) {
-    planEl.textContent = 'Plano Pro ativo';
-    planEl.hidden = false;
-    warningEl.hidden = true;
-  } else {
-    planEl.textContent = '';
-    planEl.hidden = true;
-    warningEl.hidden = false;
-  }
 
   enabledEl.checked = enabled;
   enabledEl.disabled = false;

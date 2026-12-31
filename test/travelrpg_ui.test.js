@@ -89,7 +89,7 @@ test('autorização TravelRPG: login, renderização, escape, sem Pro, expirado,
     assert.doesNotMatch(res.body, /Plano Padrão/);
   }
 
-  // GET sem Pro mostra aviso .status-warning
+  // GET sem Pro também não mostra aviso de Plano Padrão
   {
     const res = mockRes();
     await handleTravelrpgAuthorize(mockReq('GET'), res, {
@@ -97,8 +97,8 @@ test('autorização TravelRPG: login, renderização, escape, sem Pro, expirado,
       identify: async () => ({ id: '1', email: 'padrao@example.test', pro: false, server_processing: false }),
     });
     assert.equal(res.statusCode, 200);
-    assert.match(res.body, /class="status-warning"/);
-    assert.match(res.body, /Plano Padrão/);
+    assert.doesNotMatch(res.body, /class="status-warning"/);
+    assert.doesNotMatch(res.body, /Plano Padrão/);
   }
 
   // GET com token expirado/inválido mostra mensagem de erro
@@ -373,7 +373,7 @@ test('aba #connectors/travelrpg: vazio, vinculado, sem Pro, erro com reversão n
   assert.equal(element('travelrpg-linked').hidden, true);
   assert.equal(element('travelrpg-state').textContent, '');
 
-  // 2. Estado vinculado sem Pro
+  // 2. Estado vinculado sem Pro: aparece como ativo, sem aviso
   integration = {
     linked: true,
     travelUserHint: 'Mestre',
@@ -382,16 +382,16 @@ test('aba #connectors/travelrpg: vazio, vinculado, sem Pro, erro com reversão n
     pro: false,
     serverProcessing: false,
     workerReady: true,
-    eligible: false,
-    reason: 'pro_required',
+    eligible: true,
+    reason: null,
   };
   ui.navigate();
   await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.doesNotMatch(html, /travelrpg-plan-warning/);
   assert.equal(element('travelrpg-empty').hidden, true);
   assert.equal(element('travelrpg-linked').hidden, false);
   assert.equal(element('travelrpg-state').textContent, '· ativo');
   assert.match(element('travelrpg-summary').textContent, /Mestre/);
-  assert.equal(element('travelrpg-plan-warning').hidden, false);
   assert.equal(element('travelrpg-enabled').checked, true);
 
   // 3. Toggle desligar com sucesso -> pausado
