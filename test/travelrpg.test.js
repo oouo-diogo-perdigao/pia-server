@@ -308,7 +308,6 @@ test('runner: completed, skipped, failed, idempotência, sigilo de URLs, retomad
 
   const service = createTravelRpgService({
     workerReady: () => true,
-    useRemoteWorker: () => true,
     workRoot,
     now: () => nowMs,
     busy: async () => busyFlag,
@@ -451,7 +450,6 @@ test('isTravelRpgWorkerReady exige https e certificado TLS legível; 503 não ti
   let attempts = 0;
   const service = createTravelRpgService({
     workerReady: () => isTravelRpgWorkerReady({ baseReady: true, appContextRaw: httpsCtx, certPath }),
-    useRemoteWorker: () => true,
     workRoot,
     now: () => nowMs,
     downloadArchive: async (_u, dest) => writeFileSync(dest, 'zip'),
@@ -592,4 +590,220 @@ test('callWorker com ZIP em HTTPS local (200, 503 sem corpo, queda no meio) e ch
   const resNoZip = await callWorker('separate', { audio: 'a.mp3' }, { caPath: certPath });
   assert.equal(sawExpect, null);
   assert.equal(resNoZip.status, 'completed');
+});
+
+test('runner: sem worker espera na fila; offline reaproveita ZIP e expira em 24h; backoff 15s..10min', async (t) => {
+  const { account } = await setupDb(t);
+  setTravelRpgEnv(true);
+  process.env.PIA_PODCAST_APP_CONTEXT = JSON.stringify({ url: 'https://worker.invalid', token: 'tok', model: 'm', max_upload_bytes: 100 });
+  const workRoot = mkdtempSync(join(tmpdir(), 'pia-trpg-offline-'));
+  t.after(() => {
+    delete process.env.PIA_PODCAST_APP_CONTEXT;
+    rmSync(workRoot, { recursive: true, force: true });
+  });
+
+  let nowMs = 1_700_000_000_000;
+  let ready = false;
+  let downloads = 0;
+  let cleanups = 0;
+  let calls = 0;
+  const service = createTravelRpgService({
+    workerReady: () => ready,
+    workRoot,
+    now: () => nowMs,
+    downloadArchive: async (_u, dest) => { downloads++; writeFileSync(dest, 'zip'); },
+    clearWorker: async () => { cleanups++; },
+    sendCallback: async () => true,
+    call: async () => {
+      calls++;
+      throw Object.assign(new Error('offline'), { worker: 'offline' });
+    },
+  });
+
+  const { link } = await createLinkedAccount(service, account, '42', 'Mestre', { nowSec: Math.floor(nowMs / 1000) });
+  const jobId = randomUUID();
+  ready = true;
+  await callS2s(service, 'POST', '/s2s/travelrpg/jobs', sampleJobPayload(jobId, link.linkId, '42'), { nowSec: Math.floor(nowMs / 1000) });
+  // Aguarda kick() terminar com ready=false antes do próximo passo
+  ready = false;
+  await service.tick();
+  await pool.query('UPDATE pia_server.travelrpg_jobs SET created_at = $2 WHERE job_id = $1', [jobId, new Date(nowMs)]);
+
+  // 1) Sem worker: espera na fila sem chamar callWorker nem processar localmente
+  await service.tick();
+  assert.equal(calls, 0);
+  assert.equal(downloads, 0);
+
+  // 2) Worker fica ready mas offline: baixa 1 vez, não limpa no meio, respeita backoff 15s -> 30s
+  ready = true;
+  nowMs += 20_000;
+  await service.tick();
+  assert.equal(downloads, 1);
+  assert.equal(calls, 1);
+  assert.equal(cleanups, 0);
+  assert.equal(existsSync(join(workRoot, jobId, 'archive.zip')), true);
+
+  // Antes dos 30s de backoff (dobrado de 15s) não tenta de novo
+  nowMs += 20_000;
+  await service.tick();
+  assert.equal(calls, 1);
+
+  // Após 30s tenta de novo sem baixar novamente
+  nowMs += 11_000;
+  await service.tick();
+  assert.equal(downloads, 1);
+  assert.equal(calls, 2);
+  assert.equal(cleanups, 0);
+
+  // Após 24h de created_at expira como failed / worker_error e limpa ZIP + remote
+  nowMs += 24 * 3_600_000;
+  await service.tick();
+  const { rows: [row] } = await pool.query('SELECT status, final_payload, sealed_urls FROM pia_server.travelrpg_jobs WHERE job_id = $1', [jobId]);
+  assert.equal(row.status, 'failed');
+  assert.equal(row.final_payload.code, 'worker_error');
+  assert.equal(row.sealed_urls, null);
+  assert.equal(cleanups, 1);
+  assert.equal(existsSync(join(workRoot, jobId)), false);
+});
+
+test('runner: processing nunca sai depois do final, etapas 7/8 mantêm summary e download tenta 3x', async (t) => {
+  const { account } = await setupDb(t);
+  setTravelRpgEnv(true);
+  const workRoot = mkdtempSync(join(tmpdir(), 'pia-trpg-order-'));
+  t.after(() => rmSync(workRoot, { recursive: true, force: true }));
+
+  let nowMs = 1_700_000_000_000;
+  const sent = [];
+  let dlAttempts = 0;
+  const service = createTravelRpgService({
+    workerReady: () => true,
+    workRoot,
+    now: () => nowMs,
+    downloadArchive: async (_u, dest) => {
+      dlAttempts++;
+      if (dlAttempts < 3) throw new Error('502');
+      writeFileSync(dest, 'zip');
+    },
+    sendCallback: async (_u, bodyBuf) => {
+      const p = JSON.parse(bodyBuf.toString('utf8'));
+      if (p.status === 'processing' && p.percent > 0) {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      sent.push({ status: p.status, phase: p.phase, percent: p.percent });
+      return true;
+    },
+    call: async (_a, p, o) => {
+      o.onStage({ stage: 'Resumo', index: 7 });
+      o.onProgress({ stageIndex: 8, percent: 90 });
+      return {
+        status: 'completed',
+        recordingId: p.recordingId,
+        episode: { title: 'Ok', suggestions: ['Ok'], summaryQuick: 'q', summaryFull: 'f', campaign: 'C', season: 1, episode: 1, durationSeconds: 60, participants: [] },
+        artifacts: {},
+      };
+    },
+  });
+
+  const { link } = await createLinkedAccount(service, account, '42', 'Mestre', { nowSec: Math.floor(nowMs / 1000) });
+  const jobId = randomUUID();
+  await callS2s(service, 'POST', '/s2s/travelrpg/jobs', sampleJobPayload(jobId, link.linkId, '42'), { nowSec: Math.floor(nowMs / 1000) });
+  await service.tick();
+
+  assert.equal(dlAttempts, 3);
+  assert.equal(sent.at(-1).status, 'completed');
+  assert.ok(sent.slice(0, -1).every((s) => s.status === 'processing'));
+  const summaryStages = sent.filter((s) => s.status === 'processing' && s.percent > 0);
+  assert.ok(summaryStages.every((s) => s.phase === 'summary'));
+});
+
+test('runner: falha no banco no tick e progresso não gera unhandledRejection; reenvio sai durante job longo; jobId concorrente é idempotente', async (t) => {
+  const { account } = await setupDb(t);
+  setTravelRpgEnv(true);
+  const workRoot = mkdtempSync(join(tmpdir(), 'pia-trpg-resilience-'));
+  t.after(() => rmSync(workRoot, { recursive: true, force: true }));
+
+  const origQuery = pool.query.bind(pool);
+  let breakDb = false;
+  t.mock.method(pool, 'query', async (sql, args) => {
+    if (breakDb) throw new Error('db fora');
+    return origQuery(sql, args);
+  });
+
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err?.message || String(err));
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  let nowMs = 1_700_000_000_000;
+  let cbOk = false;
+  let cbDeliveries = 0;
+  const service = createTravelRpgService({
+    workerReady: () => true,
+    workRoot,
+    now: () => nowMs,
+    downloadArchive: async (_u, dest) => writeFileSync(dest, 'zip'),
+    sendCallback: async (_u, bodyBuf) => {
+      const p = JSON.parse(bodyBuf.toString('utf8'));
+      if (p.status === 'completed') {
+        cbDeliveries++;
+        return cbOk;
+      }
+      return true;
+    },
+    call: async (_a, p, o) => {
+      if (p.recordingId === jobId1) {
+        breakDb = true;
+        o.onProgress({ percent: 5 });
+        await new Promise((r) => setTimeout(r, 40));
+        breakDb = false;
+      } else {
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      return {
+        status: 'completed',
+        recordingId: p.recordingId,
+        episode: { title: 'Ok', suggestions: ['Ok'], summaryQuick: 'q', summaryFull: 'f', campaign: 'C', season: 1, episode: 1, durationSeconds: 60, participants: [] },
+        artifacts: {},
+      };
+    },
+  });
+
+  const { link } = await createLinkedAccount(service, account, '42', 'Mestre', { nowSec: Math.floor(nowMs / 1000) });
+
+  // Submissão concorrente com mesmo jobId não dá erro de chave duplicada
+  const jobId1 = randomUUID();
+  const payload1 = sampleJobPayload(jobId1, link.linkId, '42');
+  const [rA, rB] = await Promise.all([
+    callS2s(service, 'POST', '/s2s/travelrpg/jobs', payload1, { nowSec: Math.floor(nowMs / 1000) }),
+    callS2s(service, 'POST', '/s2s/travelrpg/jobs', payload1, { nowSec: Math.floor(nowMs / 1000) }),
+  ]);
+  assert.equal(rA.status, 202);
+  assert.equal(rB.status, 202);
+
+  // callbackUrl http é recusada
+  const badCb = sampleJobPayload(randomUUID(), link.linkId, '42');
+  badCb.output.callbackUrl = 'http://be.travelrpg.example/cb';
+  const badCbRes = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', badCb, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(badCbRes.status, 400);
+
+  // Executa jobId1 (quebra DB durante progresso -> sem unhandledRejection)
+  await service.tick();
+  assert.equal(unhandled.length, 0);
+
+  // tick() com banco fora não rejeita
+  breakDb = true;
+  await service.tick();
+  breakDb = false;
+  assert.equal(unhandled.length, 0);
+
+  // Reenvio de jobId1 sai mesmo enquanto jobId2 longo está rodando
+  const before = cbDeliveries;
+  cbOk = true;
+  const jobId2 = randomUUID();
+  await callS2s(service, 'POST', '/s2s/travelrpg/jobs', sampleJobPayload(jobId2, link.linkId, '42'), { nowSec: Math.floor(nowMs / 1000) });
+  nowMs += 60_000;
+  const longTick = service.tick();
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(cbDeliveries - before, 1);
+  await longTick;
 });

@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createWriteStream, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +18,10 @@ const HMAC_WINDOW_SEC = 300;
 const CALLBACK_BASE_DELAY_MS = 30_000;
 const CALLBACK_MAX_DELAY_MS = 3_600_000;
 const CALLBACK_TTL_MS = 24 * 3_600_000;
-const WORKER_RETRY_DELAY_MS = 15_000;
+const WORKER_RETRY_BASE_MS = 15_000;
+const WORKER_RETRY_MAX_MS = 600_000;
+const JOB_TTL_MS = 24 * 3_600_000;
+const DOWNLOAD_MAX_ATTEMPTS = 3;
 const WORKER_PHASES = ['extract', 'extract', 'mix', 'compile', 'transcribe', 'transcribe', 'summary'];
 const ARTIFACT_KEYS = ['mp3', 'vtt', 'srt', 'txt', 'resumoJson', 'transcriptJson', 'transcriptHtml'];
 
@@ -400,7 +403,7 @@ function validateJobSubmission(data) {
       return `URL de upload inválida para ${key}.`;
     }
   }
-  const callbackUrl = validHttpUrl(data.output?.callbackUrl);
+  const callbackUrl = validHttpUrl(data.output?.callbackUrl, { requireHttps: true });
   if (!callbackUrl || callbackUrl.origin !== publicOrigin()) {
     return 'callbackUrl inválida para esta origem.';
   }
@@ -409,9 +412,7 @@ function validateJobSubmission(data) {
 
 export function createTravelRpgService({
   db = pool,
-  worker,
   call = defaultCallWorker,
-  useRemoteWorker = () => isTravelRpgWorkerReady({ baseReady: true }),
   workerReady = () => false,
   exclusive = (fn) => fn(),
   busy = async () => false,
@@ -421,16 +422,27 @@ export function createTravelRpgService({
   workRoot = join(tmpdir(), 'pia-travelrpg'),
   now = () => Date.now(),
 } = {}) {
-  const retryAfter = new Map();
-  let ticking = false;
-  let kickPending = false;
+  const retryState = new Map();
+  const inFlightCallbacks = new Set();
+  const remoteCalled = new Set();
+  let jobsPromise = null;
+  let jobsPending = false;
+  let callbacksPromise = null;
+  let callbacksPending = false;
 
   const isWorkerReady = () => (typeof workerReady === 'function' ? workerReady() : Boolean(workerReady));
 
+  function scheduleWorkerRetry(jobId, currentMs) {
+    const prev = retryState.get(jobId)?.attempts || 0;
+    const attempts = prev + 1;
+    const delayMs = Math.min(WORKER_RETRY_MAX_MS, WORKER_RETRY_BASE_MS * (2 ** (attempts - 1)));
+    retryState.set(jobId, { attempts, nextAt: currentMs + delayMs });
+  }
+
   async function deliverSignedCallback(callbackUrl, payloadObj) {
     const bodyBuf = Buffer.from(JSON.stringify(payloadObj), 'utf8');
-    const url = new URL(callbackUrl);
-    if (url.origin !== publicOrigin()) return false;
+    const url = validHttpUrl(callbackUrl, { requireHttps: true });
+    if (!url || url.origin !== publicOrigin()) return false;
     const headers = signTravelRpgHeaders(
       'POST',
       url.pathname + url.search,
@@ -443,6 +455,19 @@ export function createTravelRpgService({
     } catch {
       return false;
     }
+  }
+
+  async function cleanupJobArtifacts(job) {
+    const workDir = join(workRoot, job.job_id);
+    rmSync(workDir, { recursive: true, force: true });
+    if (remoteCalled.has(job.job_id) && process.env.PIA_PODCAST_APP_CONTEXT) {
+      try {
+        await clearWorker({ id: job.account_id }, job.job_id);
+      } catch {
+        // Limpeza remota é best-effort; não sobrescreve o resultado do job.
+      }
+    }
+    remoteCalled.delete(job.job_id);
   }
 
   async function finalizeJob(job, finalPayload) {
@@ -461,7 +486,8 @@ export function createTravelRpgService({
        WHERE job_id = $1`,
       [job.job_id, finalPayload.status, JSON.stringify(finalPayload), expiresAt],
     );
-    retryAfter.delete(job.job_id);
+    retryState.delete(job.job_id);
+    await cleanupJobArtifacts(job);
     await attemptPendingCallback({
       job_id: job.job_id,
       callback_url: job.callback_url,
@@ -472,48 +498,66 @@ export function createTravelRpgService({
   }
 
   async function attemptPendingCallback(job) {
-    const currentMs = now();
-    const expiresMs = new Date(job.callback_expires_at).getTime();
-    if (currentMs >= expiresMs) {
+    if (inFlightCallbacks.has(job.job_id)) return;
+    inFlightCallbacks.add(job.job_id);
+    try {
+      const currentMs = now();
+      const expiresMs = new Date(job.callback_expires_at).getTime();
+      if (currentMs >= expiresMs) {
+        await db.query(
+          `UPDATE pia_server.travelrpg_jobs
+           SET callback_status = 'exhausted', updated_at = now()
+           WHERE job_id = $1 AND callback_status = 'pending'`,
+          [job.job_id],
+        );
+        return;
+      }
+      const ok = await deliverSignedCallback(job.callback_url, job.final_payload);
+      if (ok) {
+        await db.query(
+          `UPDATE pia_server.travelrpg_jobs
+           SET callback_status = 'delivered', callback_attempts = callback_attempts + 1, updated_at = now()
+           WHERE job_id = $1 AND callback_status = 'pending'`,
+          [job.job_id],
+        );
+        return;
+      }
+      const attempts = Number(job.callback_attempts || 0) + 1;
+      const delayMs = Math.min(CALLBACK_MAX_DELAY_MS, CALLBACK_BASE_DELAY_MS * (2 ** (attempts - 1)));
+      const nextAt = new Date(currentMs + delayMs);
+      if (nextAt.getTime() >= expiresMs) {
+        await db.query(
+          `UPDATE pia_server.travelrpg_jobs
+           SET callback_status = 'exhausted', callback_attempts = $2, updated_at = now()
+           WHERE job_id = $1 AND callback_status = 'pending'`,
+          [job.job_id, attempts],
+        );
+        return;
+      }
       await db.query(
         `UPDATE pia_server.travelrpg_jobs
-         SET callback_status = 'exhausted', updated_at = now()
+         SET callback_attempts = $2, callback_next_at = $3, updated_at = now()
          WHERE job_id = $1 AND callback_status = 'pending'`,
-        [job.job_id],
+        [job.job_id, attempts, nextAt],
       );
-      return;
+    } finally {
+      inFlightCallbacks.delete(job.job_id);
     }
-    const ok = await deliverSignedCallback(job.callback_url, job.final_payload);
-    if (ok) {
-      await db.query(
-        `UPDATE pia_server.travelrpg_jobs
-         SET callback_status = 'delivered', callback_attempts = callback_attempts + 1, updated_at = now()
-         WHERE job_id = $1 AND callback_status = 'pending'`,
-        [job.job_id],
-      );
-      return;
-    }
-    const attempts = Number(job.callback_attempts || 0) + 1;
-    const delayMs = Math.min(CALLBACK_MAX_DELAY_MS, CALLBACK_BASE_DELAY_MS * (2 ** (attempts - 1)));
-    const nextAt = new Date(currentMs + delayMs);
-    if (nextAt.getTime() >= expiresMs) {
-      await db.query(
-        `UPDATE pia_server.travelrpg_jobs
-         SET callback_status = 'exhausted', callback_attempts = $2, updated_at = now()
-         WHERE job_id = $1 AND callback_status = 'pending'`,
-        [job.job_id, attempts],
-      );
-      return;
-    }
-    await db.query(
-      `UPDATE pia_server.travelrpg_jobs
-       SET callback_attempts = $2, callback_next_at = $3, updated_at = now()
-       WHERE job_id = $1 AND callback_status = 'pending'`,
-      [job.job_id, attempts, nextAt],
-    );
   }
 
   async function processJob(job) {
+    const currentMs = now();
+    const createdMs = new Date(job.created_at).getTime();
+    if (Number.isFinite(createdMs) && currentMs - createdMs >= JOB_TTL_MS) {
+      await finalizeJob(job, {
+        jobId: job.job_id,
+        status: 'failed',
+        code: 'worker_error',
+        message: 'Tempo limite de processamento excedido.',
+      });
+      return;
+    }
+
     const { rows: [row] } = await db.query(
       `SELECT l.id AS link_id, l.enabled, l.revoked_at, a.id AS account_id, a.pro, a.server_processing
        FROM pia_server.travelrpg_links l
@@ -529,7 +573,7 @@ export function createTravelRpgService({
 
     if (!eligibility.eligible) {
       if (eligibility.reason === 'worker_unavailable') {
-        retryAfter.set(job.job_id, now() + WORKER_RETRY_DELAY_MS);
+        scheduleWorkerRetry(job.job_id, currentMs);
         return;
       }
       await finalizeJob(job, {
@@ -567,12 +611,21 @@ export function createTravelRpgService({
     const workDir = join(workRoot, job.job_id);
     mkdirSync(workDir, { recursive: true });
     const archivePath = join(workDir, 'archive.zip');
-    let remoteCleanupNeeded = false;
+    const partPath = join(workDir, 'archive.zip.part');
 
-    try {
-      try {
-        await downloadArchive(urls.archiveUrl, archivePath);
-      } catch {
+    if (!existsSync(archivePath)) {
+      let downloaded = false;
+      for (let attempt = 1; attempt <= DOWNLOAD_MAX_ATTEMPTS; attempt++) {
+        try {
+          await downloadArchive(urls.archiveUrl, partPath);
+          renameSync(partPath, archivePath);
+          downloaded = true;
+          break;
+        } catch {
+          rmSync(partPath, { force: true });
+        }
+      }
+      if (!downloaded) {
         await finalizeJob(job, {
           jobId: job.job_id,
           status: 'failed',
@@ -581,120 +634,148 @@ export function createTravelRpgService({
         });
         return;
       }
+    }
 
-      const payload = job.request_payload;
-      let lastStage = 'Obter ZIP';
-      let lastStageIndex = 0;
+    const payload = job.request_payload;
+    let lastStage = 'Obter ZIP';
+    let lastStageIndex = 0;
+    let jobEnded = false;
+    let latestProgress = null;
+    let progressChain = Promise.resolve();
+    let progressFlushing = false;
 
-      const emitProgress = async ({ stage, stageIndex, phase, percent }) => {
-        const progress = {
-          jobId: job.job_id,
-          status: 'processing',
-          stage,
-          stageIndex,
-          phase,
-          percent,
-          updatedAt: new Date(now()).toISOString(),
-        };
-        const { rowCount } = await db.query(
-          `UPDATE pia_server.travelrpg_jobs
-           SET status = 'processing', progress_payload = $2, updated_at = now()
-           WHERE job_id = $1 AND status IN ('queued', 'processing')`,
-          [job.job_id, JSON.stringify(progress)],
-        );
-        if (rowCount > 0) {
-          await deliverSignedCallback(job.callback_url, progress);
+    const phaseForIndex = (idx) => WORKER_PHASES[idx] || (idx >= WORKER_PHASES.length ? 'summary' : 'extract');
+
+    const flushProgress = async () => {
+      while (latestProgress && !jobEnded) {
+        const next = latestProgress;
+        latestProgress = null;
+        try {
+          const { rowCount } = await db.query(
+            `UPDATE pia_server.travelrpg_jobs
+             SET status = 'processing', progress_payload = $2, updated_at = now()
+             WHERE job_id = $1 AND status IN ('queued', 'processing')`,
+            [job.job_id, JSON.stringify(next)],
+          );
+          if (rowCount > 0 && !jobEnded) {
+            await deliverSignedCallback(job.callback_url, next);
+          }
+        } catch {
+          // Progresso é best-effort; falha no banco ou rede não derruba o processo.
         }
-      };
+      }
+    };
 
-      await emitProgress({ stage: lastStage, stageIndex: lastStageIndex, phase: 'extract', percent: 0 });
+    const enqueueProgress = ({ stage, stageIndex, phase, percent }) => {
+      if (jobEnded) return;
+      latestProgress = {
+        jobId: job.job_id,
+        status: 'processing',
+        stage,
+        stageIndex,
+        phase,
+        percent,
+        updatedAt: new Date(now()).toISOString(),
+      };
+      if (!progressFlushing) {
+        progressFlushing = true;
+        progressChain = progressChain
+          .then(flushProgress)
+          .catch(() => {})
+          .finally(() => { progressFlushing = false; });
+      }
+    };
 
-      let result;
-      remoteCleanupNeeded = Boolean(useRemoteWorker());
-      const preparePayload = {
-        recordingId: job.job_id,
-        archive: archivePath,
-        workDir,
-        account: { id: String(job.account_id) },
-        travelrpg: {
-          room: payload.room,
-          session: payload.session,
-          metadata: payload.input.metadata,
-          uploadUrls: urls.uploadUrls,
-        },
-      };
-      const onStage = async (stageOrEvent, index) => {
-        const stage = typeof stageOrEvent === 'string' ? stageOrEvent : stageOrEvent?.stage;
-        const idx = Number.isInteger(index) ? index : (Number.isInteger(stageOrEvent?.stageIndex) ? stageOrEvent.stageIndex : stageOrEvent?.index);
-        if (typeof stage === 'string') lastStage = stage.slice(0, 200);
-        if (Number.isInteger(idx)) lastStageIndex = idx;
-        const phase = WORKER_PHASES[lastStageIndex] || 'extract';
-        const percent = Math.min(99, Math.max(0, Math.round(((lastStageIndex + 1) / WORKER_PHASES.length) * 100)));
-        await emitProgress({ stage: lastStage, stageIndex: lastStageIndex, phase, percent });
-      };
-      const onProgress = async (event) => {
-        if (typeof event?.stage === 'string') lastStage = event.stage.slice(0, 200);
-        if (Number.isInteger(event?.index)) lastStageIndex = event.index;
-        else if (Number.isInteger(event?.stageIndex)) lastStageIndex = event.stageIndex;
-        const phase = typeof event?.phase === 'string' ? event.phase : (WORKER_PHASES[lastStageIndex] || 'extract');
-        const percent = Number.isFinite(event?.percent)
-          ? Math.min(99, Math.max(0, Math.round(event.percent)))
-          : Math.min(99, Math.max(0, Math.round(((lastStageIndex + 1) / WORKER_PHASES.length) * 100)));
-        await emitProgress({ stage: lastStage, stageIndex: lastStageIndex, phase, percent });
-      };
-      try {
-        result = remoteCleanupNeeded
-          ? await call('prepare', preparePayload, { archivePath, onStage, onProgress })
-          : await worker.prepare(preparePayload, { onStage, onProgress });
-      } catch (error) {
-        if (isWorkerTransientError(error)) {
+    enqueueProgress({ stage: lastStage, stageIndex: lastStageIndex, phase: 'extract', percent: 0 });
+
+    const preparePayload = {
+      recordingId: job.job_id,
+      archive: archivePath,
+      workDir,
+      account: { id: String(job.account_id) },
+      travelrpg: {
+        room: payload.room,
+        session: payload.session,
+        metadata: payload.input.metadata,
+        uploadUrls: urls.uploadUrls,
+      },
+    };
+    const onStage = (stageOrEvent, index) => {
+      const stage = typeof stageOrEvent === 'string' ? stageOrEvent : stageOrEvent?.stage;
+      const idx = Number.isInteger(index) ? index : (Number.isInteger(stageOrEvent?.stageIndex) ? stageOrEvent.stageIndex : stageOrEvent?.index);
+      if (typeof stage === 'string') lastStage = stage.slice(0, 200);
+      if (Number.isInteger(idx)) lastStageIndex = idx;
+      const phase = phaseForIndex(lastStageIndex);
+      const percent = Math.min(99, Math.max(0, Math.round(((lastStageIndex + 1) / WORKER_PHASES.length) * 100)));
+      enqueueProgress({ stage: lastStage, stageIndex: lastStageIndex, phase, percent });
+    };
+    const onProgress = (event) => {
+      if (typeof event?.stage === 'string') lastStage = event.stage.slice(0, 200);
+      if (Number.isInteger(event?.index)) lastStageIndex = event.index;
+      else if (Number.isInteger(event?.stageIndex)) lastStageIndex = event.stageIndex;
+      const phase = typeof event?.phase === 'string' ? event.phase : phaseForIndex(lastStageIndex);
+      const percent = Number.isFinite(event?.percent)
+        ? Math.min(99, Math.max(0, Math.round(event.percent)))
+        : Math.min(99, Math.max(0, Math.round(((lastStageIndex + 1) / WORKER_PHASES.length) * 100)));
+      enqueueProgress({ stage: lastStage, stageIndex: lastStageIndex, phase, percent });
+    };
+
+    let result;
+    let callError = null;
+    remoteCalled.add(job.job_id);
+    try {
+      result = await call('prepare', preparePayload, { archivePath, onStage, onProgress });
+    } catch (error) {
+      callError = error;
+    }
+
+    jobEnded = true;
+    latestProgress = null;
+    await progressChain;
+
+    if (callError) {
+      if (isWorkerTransientError(callError)) {
+        try {
           await db.query(
             `UPDATE pia_server.travelrpg_jobs SET status = 'queued', updated_at = now() WHERE job_id = $1 AND status = 'processing'`,
             [job.job_id],
           );
-          retryAfter.set(job.job_id, now() + WORKER_RETRY_DELAY_MS);
-          return;
+        } catch {
+          // Será retomado no próximo tick.
         }
-        await finalizeJob(job, {
-          jobId: job.job_id,
-          status: 'failed',
-          code: 'worker_error',
-          message: 'Falha inesperada no processamento da sessão.',
-        });
+        scheduleWorkerRetry(job.job_id, now());
         return;
       }
+      await finalizeJob(job, {
+        jobId: job.job_id,
+        status: 'failed',
+        code: 'worker_error',
+        message: 'Falha inesperada no processamento da sessão.',
+      });
+      return;
+    }
 
-      if (result?.status === 'completed') {
-        await finalizeJob(job, {
-          jobId: job.job_id,
-          status: 'completed',
-          episode: result.episode,
-          artifacts: result.artifacts,
-        });
-      } else if (result?.status === 'skipped') {
-        await finalizeJob(job, {
-          jobId: job.job_id,
-          status: 'skipped',
-          code: result.code || 'below_minimum_duration',
-          message: result.message || 'Sessão abaixo da duração mínima.',
-        });
-      } else {
-        await finalizeJob(job, {
-          jobId: job.job_id,
-          status: 'failed',
-          code: result?.code || 'worker_error',
-          message: result?.message || 'Falha no processamento da sessão.',
-        });
-      }
-    } finally {
-      rmSync(workDir, { recursive: true, force: true });
-      if (remoteCleanupNeeded && process.env.PIA_PODCAST_APP_CONTEXT) {
-        try {
-          await clearWorker({ id: job.account_id }, job.job_id);
-        } catch {
-          // Limpeza remota é best-effort; não sobrescreve o resultado do job.
-        }
-      }
+    if (result?.status === 'completed') {
+      await finalizeJob(job, {
+        jobId: job.job_id,
+        status: 'completed',
+        episode: result.episode,
+        artifacts: result.artifacts,
+      });
+    } else if (result?.status === 'skipped') {
+      await finalizeJob(job, {
+        jobId: job.job_id,
+        status: 'skipped',
+        code: result.code || 'below_minimum_duration',
+        message: result.message || 'Sessão abaixo da duração mínima.',
+      });
+    } else {
+      await finalizeJob(job, {
+        jobId: job.job_id,
+        status: 'failed',
+        code: result?.code || 'worker_error',
+        message: result?.message || 'Falha no processamento da sessão.',
+      });
     }
   }
 
@@ -706,46 +787,80 @@ export function createTravelRpgService({
     );
   }
 
-  async function tick() {
-    if (ticking) {
-      kickPending = true;
-      return;
+  async function tickJobs() {
+    if (jobsPromise) {
+      jobsPending = true;
+      return jobsPromise;
     }
-    ticking = true;
-    try {
-      do {
-        kickPending = false;
-        const currentMs = now();
-        const { rows: jobs } = await db.query(
-          `SELECT * FROM pia_server.travelrpg_jobs
-           WHERE status IN ('queued', 'processing')
-           ORDER BY created_at ASC`,
-        );
-        for (const job of jobs) {
-          const waitUntil = retryAfter.get(job.job_id) || 0;
-          if (waitUntil > currentMs) continue;
-          if (await busy()) break;
-          await exclusive(() => processJob(job));
-        }
+    jobsPromise = (async () => {
+      try {
+        do {
+          jobsPending = false;
+          const currentMs = now();
+          const { rows: jobs } = await db.query(
+            `SELECT * FROM pia_server.travelrpg_jobs
+             WHERE status IN ('queued', 'processing')
+             ORDER BY created_at ASC`,
+          );
+          for (const job of jobs) {
+            const waitUntil = retryState.get(job.job_id)?.nextAt || 0;
+            if (waitUntil > currentMs) continue;
+            if (await busy()) break;
+            try {
+              await exclusive(() => processJob(job));
+            } catch (error) {
+              console.error('Falha ao processar job TravelRPG:', job.job_id, error?.message || error);
+            }
+          }
+        } while (jobsPending);
+      } catch (error) {
+        console.error('Falha na fila de jobs TravelRPG:', error?.message || error);
+      } finally {
+        jobsPromise = null;
+      }
+    })();
+    return jobsPromise;
+  }
 
-        const { rows: pendingCallbacks } = await db.query(
-          `SELECT job_id, callback_url, final_payload, callback_attempts, callback_expires_at
-           FROM pia_server.travelrpg_jobs
-           WHERE callback_status = 'pending' AND callback_next_at <= $1
-           ORDER BY callback_next_at ASC`,
-          [new Date(currentMs)],
-        );
-        for (const cbJob of pendingCallbacks) {
-          await attemptPendingCallback(cbJob);
-        }
-      } while (kickPending);
-    } finally {
-      ticking = false;
+  async function tickCallbacks() {
+    if (callbacksPromise) {
+      callbacksPending = true;
+      return callbacksPromise;
     }
+    callbacksPromise = (async () => {
+      try {
+        do {
+          callbacksPending = false;
+          const { rows: pendingCallbacks } = await db.query(
+            `SELECT job_id, callback_url, final_payload, callback_attempts, callback_expires_at
+             FROM pia_server.travelrpg_jobs
+             WHERE callback_status = 'pending' AND callback_next_at <= $1
+             ORDER BY callback_next_at ASC`,
+            [new Date(now())],
+          );
+          for (const cbJob of pendingCallbacks) {
+            try {
+              await attemptPendingCallback(cbJob);
+            } catch (error) {
+              console.error('Falha ao reenviar callback TravelRPG:', cbJob.job_id, error?.message || error);
+            }
+          }
+        } while (callbacksPending);
+      } catch (error) {
+        console.error('Falha na fila de callbacks TravelRPG:', error?.message || error);
+      } finally {
+        callbacksPromise = null;
+      }
+    })();
+    return callbacksPromise;
+  }
+
+  async function tick() {
+    await Promise.all([tickJobs(), tickCallbacks()]);
   }
 
   function kick() {
-    void tick().catch(() => {});
+    void tickJobs();
   }
 
   async function handleS2s(req, res, url, { origin } = {}) {
@@ -989,12 +1104,25 @@ export function createTravelRpgService({
           metadata: data.input.metadata,
         },
       };
-      await db.query(
+      const { rowCount } = await db.query(
         `INSERT INTO pia_server.travelrpg_jobs
          (job_id, link_id, account_id, travelrpg_user_id, status, request_payload, sealed_urls, callback_url)
-         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7)`,
+         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7)
+         ON CONFLICT (job_id) DO NOTHING`,
         [data.jobId, link.id, link.account_id, travelrpgUserId, JSON.stringify(requestPayload), sealedUrls, data.output.callbackUrl],
       );
+      if (rowCount === 0) {
+        const { rows: [concurrent] } = await db.query(
+          `SELECT job_id, link_id, travelrpg_user_id, status FROM pia_server.travelrpg_jobs WHERE job_id = $1`,
+          [data.jobId],
+        );
+        if (concurrent.link_id !== data.linkId || concurrent.travelrpg_user_id !== travelrpgUserId) {
+          sendJson(res, 403, { error: 'Job pertence a outro vínculo.' });
+          return true;
+        }
+        sendJson(res, 202, { jobId: concurrent.job_id, status: concurrent.status });
+        return true;
+      }
       kick();
       sendJson(res, 202, { jobId: data.jobId, status: 'queued' });
       return true;
