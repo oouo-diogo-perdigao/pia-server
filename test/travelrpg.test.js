@@ -250,15 +250,20 @@ test('elegibilidade cobre todos os reasons e isolamento entre usuários (sem obj
   assert.equal(otherStatus.status, 200);
   assert.equal(otherStatus.json().reason, 'not_linked');
 
-  // pro_required
-  await pool.query('UPDATE pia_server.accounts SET pro = false WHERE id = $1', [account.id]);
+  // conta sem pro e sem server_processing continua elegível (apenas informativo)
+  await pool.query('UPDATE pia_server.accounts SET pro = false, server_processing = false WHERE id = $1', [account.id]);
   let st = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=42`);
-  assert.equal(st.json().reason, 'pro_required');
+  assert.equal(st.json().eligible, true);
+  assert.equal(st.json().reason, null);
+  assert.equal(st.json().pro, false);
+  assert.equal(st.json().serverProcessing, false);
 
-  // server_processing_disabled
   await pool.query('UPDATE pia_server.accounts SET pro = true, server_processing = false WHERE id = $1', [account.id]);
   st = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=42`);
-  assert.equal(st.json().reason, 'server_processing_disabled');
+  assert.equal(st.json().eligible, true);
+  assert.equal(st.json().reason, null);
+  assert.equal(st.json().pro, true);
+  assert.equal(st.json().serverProcessing, false);
 
   // integration_disabled_in_pia
   await pool.query('UPDATE pia_server.accounts SET server_processing = true WHERE id = $1', [account.id]);
@@ -806,4 +811,170 @@ test('runner: falha no banco no tick e progresso não gera unhandledRejection; r
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(cbDeliveries - before, 1);
   await longTick;
+});
+
+test('item 9: conta sem Pro aceita job; output.transcribe (validação, ausente=true, false até callback final e fases)', async (t) => {
+  const { account } = await setupDb(t);
+  setTravelRpgEnv(true);
+  await pool.query('UPDATE pia_server.accounts SET pro = false, server_processing = false WHERE id = $1', [account.id]);
+
+  const workRoot = mkdtempSync(join(tmpdir(), 'pia-trpg-transcribe-'));
+  t.after(() => rmSync(workRoot, { recursive: true, force: true }));
+
+  const workerCalls = [];
+  const callbacks = [];
+  const service = createTravelRpgService({
+    workerReady: () => true,
+    workRoot,
+    downloadArchive: async (_u, dest) => writeFileSync(dest, 'zip'),
+    sendCallback: async (_u, bodyBuf) => {
+      callbacks.push(JSON.parse(bodyBuf.toString('utf8')));
+      return true;
+    },
+    call: async (_a, p, o) => {
+      workerCalls.push({ recordingId: p.recordingId, transcribe: p.travelrpg.transcribe, uploadKeys: Object.keys(p.travelrpg.uploadUrls) });
+      if (p.travelrpg.transcribe === false) {
+        const pause = () => new Promise((r) => setTimeout(r, 25));
+        o.onStage({ stage: 'Extrair', index: 1 });
+        o.onStage({ stage: 'Mixar', index: 2 });
+        o.onStage({ stage: 'Compilar MP3', index: 3 });
+        await pause();
+        o.onProgress({ phase: 'transcribe', percent: 60 });
+        await pause();
+        o.onProgress({ phase: 'summary', percent: 80 });
+        await pause();
+        o.onStage({ stage: 'Finalizar MP3', index: 8 });
+        await pause();
+        return {
+          status: 'completed',
+          recordingId: p.recordingId,
+          episode: {
+            title: '',
+            suggestions: [],
+            summaryQuick: '',
+            summaryFull: '',
+            campaign: 'Crônicas de Eldoria',
+            season: 1,
+            episode: 5,
+            durationSeconds: 120,
+            participants: [],
+          },
+          artifacts: {
+            mp3: { uploaded: true, bytes: 1024, contentType: 'audio/mpeg', sha256: 'abc' },
+          },
+        };
+      }
+      return {
+        status: 'completed',
+        recordingId: p.recordingId,
+        episode: {
+          title: 'Com Transcrição',
+          suggestions: ['Com Transcrição'],
+          summaryQuick: 'q',
+          summaryFull: 'f',
+          campaign: 'Crônicas de Eldoria',
+          season: 1,
+          episode: 5,
+          durationSeconds: 120,
+          participants: [],
+        },
+        artifacts: {
+          mp3: { uploaded: true, bytes: 1024, contentType: 'audio/mpeg', sha256: 'abc' },
+        },
+      };
+    },
+  });
+
+  const { link } = await createLinkedAccount(service, account, '42', 'Mestre');
+
+  // Conta sem Pro está elegível
+  const st = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=42`);
+  assert.equal(st.status, 200);
+  assert.equal(st.json().eligible, true);
+  assert.equal(st.json().pro, false);
+
+  // output.transcribe não booleano -> 400 invalid_input sem criar job
+  const nonBoolId = randomUUID();
+  const nonBoolPayload = sampleJobPayload(nonBoolId, link.linkId, '42');
+  nonBoolPayload.output.transcribe = 'false';
+  const nonBoolRes = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', nonBoolPayload);
+  assert.equal(nonBoolRes.status, 400);
+  assert.equal(nonBoolRes.json().code, 'invalid_input');
+  assert.equal((await pool.query('SELECT 1 FROM pia_server.travelrpg_jobs WHERE job_id = $1', [nonBoolId])).rowCount, 0);
+
+  // transcribe: false com 7 uploadUrls -> 400 invalid_input
+  const mismatchFalseId = randomUUID();
+  const mismatchFalse = sampleJobPayload(mismatchFalseId, link.linkId, '42');
+  mismatchFalse.output.transcribe = false;
+  const mismatchFalseRes = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', mismatchFalse);
+  assert.equal(mismatchFalseRes.status, 400);
+  assert.equal(mismatchFalseRes.json().code, 'invalid_input');
+  assert.equal((await pool.query('SELECT 1 FROM pia_server.travelrpg_jobs WHERE job_id = $1', [mismatchFalseId])).rowCount, 0);
+
+  // transcribe: false sem mp3 -> 400 invalid_input
+  const noMp3 = sampleJobPayload(randomUUID(), link.linkId, '42');
+  noMp3.output.transcribe = false;
+  noMp3.output.uploadUrls = { vtt: 'https://r2.example.invalid/put/vtt?sig=secret' };
+  const noMp3Res = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', noMp3);
+  assert.equal(noMp3Res.status, 400);
+  assert.equal(noMp3Res.json().code, 'invalid_input');
+
+  // transcribe: true (ou ausente) só com mp3 -> 400 invalid_input
+  const mismatchTrue = sampleJobPayload(randomUUID(), link.linkId, '42');
+  mismatchTrue.output.uploadUrls = { mp3: 'https://r2.example.invalid/put/mp3?sig=secret' };
+  const mismatchTrueRes = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', mismatchTrue);
+  assert.equal(mismatchTrueRes.status, 400);
+  assert.equal(mismatchTrueRes.json().code, 'invalid_input');
+
+  // transcribe: true com chave extra -> 400 invalid_input
+  const extraKey = sampleJobPayload(randomUUID(), link.linkId, '42');
+  extraKey.output.transcribe = true;
+  extraKey.output.uploadUrls.extra = 'https://r2.example.invalid/put/extra?sig=secret';
+  const extraKeyRes = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', extraKey);
+  assert.equal(extraKeyRes.status, 400);
+  assert.equal(extraKeyRes.json().code, 'invalid_input');
+
+  // transcribe ausente = true, aceito sem Pro, gravado em request_payload e idempotente
+  const defaultJobId = randomUUID();
+  const defaultPayload = sampleJobPayload(defaultJobId, link.linkId, '42');
+  const defaultRes = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', defaultPayload);
+  assert.equal(defaultRes.status, 202);
+  const repeatPayload = sampleJobPayload(defaultJobId, link.linkId, '42');
+  repeatPayload.output.transcribe = false;
+  repeatPayload.output.uploadUrls = { mp3: 'https://r2.example.invalid/put/mp3?sig=secret' };
+  const repeatRes = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', repeatPayload);
+  assert.equal(repeatRes.status, 202);
+  const { rows: [savedDefault] } = await pool.query('SELECT request_payload FROM pia_server.travelrpg_jobs WHERE job_id = $1', [defaultJobId]);
+  assert.equal(savedDefault.request_payload.output.transcribe, true);
+
+  // transcribe: false do envio ao callback final
+  const falseJobId = randomUUID();
+  const falsePayload = sampleJobPayload(falseJobId, link.linkId, '42');
+  falsePayload.output.transcribe = false;
+  falsePayload.output.uploadUrls = { mp3: 'https://r2.example.invalid/put/mp3?sig=secret' };
+  const falseRes = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', falsePayload);
+  assert.equal(falseRes.status, 202);
+
+  await service.tick();
+
+  const defaultWorkerCall = workerCalls.find((c) => c.recordingId === defaultJobId);
+  assert.equal(defaultWorkerCall.transcribe, true);
+  assert.equal(defaultWorkerCall.uploadKeys.length, 7);
+
+  const falseWorkerCall = workerCalls.find((c) => c.recordingId === falseJobId);
+  assert.equal(falseWorkerCall.transcribe, false);
+  assert.deepEqual(falseWorkerCall.uploadKeys, ['mp3']);
+
+  const falseProgress = callbacks.filter((c) => c.jobId === falseJobId && c.status === 'processing');
+  assert.ok(falseProgress.length >= 2);
+  assert.ok(falseProgress.every((c) => c.phase !== 'transcribe' && c.phase !== 'summary'));
+  assert.ok(falseProgress.some((c) => c.stageIndex === 8 && c.phase === 'compile'));
+
+  const falseFinal = callbacks.find((c) => c.jobId === falseJobId && c.status === 'completed');
+  assert.ok(falseFinal);
+  assert.equal(falseFinal.episode.title, '');
+  assert.deepEqual(falseFinal.episode.suggestions, []);
+  assert.equal(falseFinal.episode.summaryQuick, '');
+  assert.equal(falseFinal.episode.summaryFull, '');
+  assert.deepEqual(Object.keys(falseFinal.artifacts), ['mp3']);
 });

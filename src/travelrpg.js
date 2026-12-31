@@ -155,9 +155,7 @@ export function computeEligibility(account, link, { workerReady = false } = {}) 
 
   const piaEnabled = Boolean(link.enabled);
   let reason = null;
-  if (!pro) reason = 'pro_required';
-  else if (!serverProcessing) reason = 'server_processing_disabled';
-  else if (!piaEnabled) reason = 'integration_disabled_in_pia';
+  if (!piaEnabled) reason = 'integration_disabled_in_pia';
   else if (!worker) reason = 'worker_unavailable';
 
   return {
@@ -394,11 +392,24 @@ function validateJobSubmission(data) {
   if (!data.input.metadata || data.input.metadata.source !== 'travelrpg-voice' || !Array.isArray(data.input.metadata.trackFiles)) {
     return 'Metadados das faixas inválidos.';
   }
+  const rawTranscribe = data.output?.transcribe;
+  if (rawTranscribe !== undefined && typeof rawTranscribe !== 'boolean') {
+    return 'output.transcribe deve ser booleano.';
+  }
+  const transcribe = rawTranscribe === undefined ? true : rawTranscribe;
   const uploadUrls = data.output?.uploadUrls;
-  if (!uploadUrls || typeof uploadUrls !== 'object') {
+  if (!uploadUrls || typeof uploadUrls !== 'object' || Array.isArray(uploadUrls)) {
     return 'URLs de upload inválidas.';
   }
-  for (const key of ARTIFACT_KEYS) {
+  const expectedKeys = transcribe ? ARTIFACT_KEYS : ['mp3'];
+  const actualKeys = Object.keys(uploadUrls);
+  if (
+    actualKeys.length !== expectedKeys.length ||
+    expectedKeys.some((key) => !Object.hasOwn(uploadUrls, key))
+  ) {
+    return 'Chaves de uploadUrls incompatíveis com output.transcribe.';
+  }
+  for (const key of expectedKeys) {
     if (!validHttpUrl(uploadUrls[key], { requireHttps: true })) {
       return `URL de upload inválida para ${key}.`;
     }
@@ -637,6 +648,7 @@ export function createTravelRpgService({
     }
 
     const payload = job.request_payload;
+    const transcribe = payload.output?.transcribe !== false;
     let lastStage = 'Obter ZIP';
     let lastStageIndex = 0;
     let jobEnded = false;
@@ -644,7 +656,11 @@ export function createTravelRpgService({
     let progressChain = Promise.resolve();
     let progressFlushing = false;
 
-    const phaseForIndex = (idx) => WORKER_PHASES[idx] || (idx >= WORKER_PHASES.length ? 'summary' : 'extract');
+    const phaseForIndex = (idx) => {
+      const mapped = WORKER_PHASES[idx] || (idx >= WORKER_PHASES.length ? 'summary' : 'extract');
+      if (!transcribe && (mapped === 'transcribe' || mapped === 'summary')) return 'compile';
+      return mapped;
+    };
 
     const flushProgress = async () => {
       while (latestProgress && !jobEnded) {
@@ -698,6 +714,7 @@ export function createTravelRpgService({
         session: payload.session,
         metadata: payload.input.metadata,
         uploadUrls: urls.uploadUrls,
+        transcribe,
       },
     };
     const onStage = (stageOrEvent, index) => {
@@ -713,7 +730,10 @@ export function createTravelRpgService({
       if (typeof event?.stage === 'string') lastStage = event.stage.slice(0, 200);
       if (Number.isInteger(event?.index)) lastStageIndex = event.index;
       else if (Number.isInteger(event?.stageIndex)) lastStageIndex = event.stageIndex;
-      const phase = typeof event?.phase === 'string' ? event.phase : phaseForIndex(lastStageIndex);
+      const rawPhase = typeof event?.phase === 'string' ? event.phase : phaseForIndex(lastStageIndex);
+      const phase = !transcribe && (rawPhase === 'transcribe' || rawPhase === 'summary')
+        ? 'compile'
+        : rawPhase;
       const percent = Number.isFinite(event?.percent)
         ? Math.min(99, Math.max(0, Math.round(event.percent)))
         : Math.min(99, Math.max(0, Math.round(((lastStageIndex + 1) / WORKER_PHASES.length) * 100)));
@@ -1053,7 +1073,7 @@ export function createTravelRpgService({
       const data = parseJsonObject(rawBuf);
       const validationError = data ? validateJobSubmission(data) : 'JSON inválido.';
       if (validationError) {
-        sendJson(res, 400, { error: validationError });
+        sendJson(res, 400, { error: validationError, code: 'invalid_input' });
         return true;
       }
       const travelrpgUserId = data.travelrpgUserId.trim();
@@ -1095,6 +1115,7 @@ export function createTravelRpgService({
         archiveUrl: data.input.archiveUrl,
         uploadUrls: data.output.uploadUrls,
       }));
+      const transcribe = data.output?.transcribe === undefined ? true : data.output.transcribe;
       const requestPayload = {
         room: data.room,
         session: data.session,
@@ -1102,6 +1123,9 @@ export function createTravelRpgService({
           format: data.input.format,
           archiveName: data.input.archiveName,
           metadata: data.input.metadata,
+        },
+        output: {
+          transcribe,
         },
       };
       const { rowCount } = await db.query(
