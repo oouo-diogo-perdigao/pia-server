@@ -1,0 +1,481 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import test from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+
+process.env.PIA_ENCRYPTION_KEY ||= '11'.repeat(32);
+process.env.PIA_ADMIN_EMAIL ||= 'admin@example.invalid';
+
+const { migrate, pool } = await import('../src/db.js');
+const {
+  approve,
+  createTravelRpgService,
+  deny,
+  getIntegrationStatus,
+  isTravelRpgWorkerReady,
+  linkRequest,
+  setIntegrationEnabled,
+  signTravelRpgHeaders,
+  unlinkIntegration,
+} = await import('../src/travelrpg.js');
+
+const SECRET = 'test-s2s-secret-0055';
+const PUBLIC_URL = 'https://be.travelrpg.example';
+const CALLBACK_URL = 'https://fe.travelrpg.example/integrations/pia';
+const PIA_ORIGIN = 'https://pia.travelrpg.example';
+
+function setTravelRpgEnv(enabled = true) {
+  if (enabled) {
+    process.env.PIA_TRAVELRPG_S2S_SECRET = SECRET;
+    process.env.PIA_TRAVELRPG_PUBLIC_URL = PUBLIC_URL;
+    process.env.PIA_TRAVELRPG_CALLBACK_URL = CALLBACK_URL;
+  } else {
+    delete process.env.PIA_TRAVELRPG_S2S_SECRET;
+    delete process.env.PIA_TRAVELRPG_PUBLIC_URL;
+    delete process.env.PIA_TRAVELRPG_CALLBACK_URL;
+  }
+}
+
+async function setupDb(t) {
+  const db = new PGlite();
+  const query = async (sql, args) => {
+    if (args) {
+      const r = await db.query(sql, args);
+      return { ...r, rowCount: r.affectedRows ?? r.rows.length };
+    }
+    const r = await db.exec(sql);
+    const last = r.at(-1) || { rows: [], affectedRows: 0 };
+    return { ...last, rowCount: last.affectedRows ?? last.rows.length };
+  };
+  t.mock.method(pool, 'query', query);
+  t.mock.method(pool, 'connect', async () => ({
+    query,
+    release() {},
+  }));
+  await migrate();
+  const { rows: [account] } = await pool.query(
+    `INSERT INTO pia_server.accounts (email, pro, server_processing)
+     VALUES ('narrator@example.com', true, true)
+     RETURNING *`,
+  );
+  return { db, account };
+}
+
+function mockRes() {
+  let statusCode = 0;
+  let headers = {};
+  let raw = '';
+  return {
+    writeHead(status, hdrs) {
+      statusCode = status;
+      headers = hdrs || {};
+    },
+    end(chunk = '') {
+      raw += chunk;
+    },
+    get status() { return statusCode; },
+    get headers() { return headers; },
+    json() { return JSON.parse(raw); },
+  };
+}
+
+async function callS2s(service, method, pathAndQuery, bodyObj, { nowSec, secret = SECRET, headers: extraHeaders = {} } = {}) {
+  const bodyBuf = bodyObj === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(bodyObj), 'utf8');
+  const req = new PassThrough();
+  req.method = method;
+  req.url = pathAndQuery;
+  const sigHeaders = signTravelRpgHeaders(method, pathAndQuery, bodyBuf, secret, nowSec);
+  req.headers = {
+    'content-type': 'application/json',
+    ...Object.fromEntries(Object.entries(sigHeaders).map(([k, v]) => [k.toLowerCase(), v])),
+    ...extraHeaders,
+  };
+  req.end(bodyBuf);
+  const res = mockRes();
+  const handled = await service.handleS2s(req, res, new URL(pathAndQuery, PIA_ORIGIN), { origin: PIA_ORIGIN });
+  assert.equal(handled, true);
+  return res;
+}
+
+function sampleJobPayload(jobId, linkId, travelrpgUserId = '42') {
+  return {
+    jobId,
+    linkId,
+    travelrpgUserId,
+    room: { id: randomUUID(), name: 'Crônicas de Eldoria', game: 'D&D 5e' },
+    session: {
+      title: '',
+      startedAt: '2026-12-31T00:00:00.000Z',
+      endedAt: '2026-12-31T01:00:00.000Z',
+      durationSeconds: 3600,
+      narrator: { userId: '42', nick: 'Diogo' },
+      season: 1,
+      episode: 5,
+      previousTitles: ['O Pacto da Névoa'],
+      minimumSessionSeconds: 10,
+      language: 'pt-BR',
+    },
+    input: {
+      format: 'zip',
+      archiveUrl: 'https://r2.example.invalid/signed-archive?token=secret-get',
+      archiveName: 'eldoria-5.zip',
+      metadata: {
+        source: 'travelrpg-voice',
+        tracks: ['42'],
+        usernames: { 42: 'Diogo' },
+        members: { 42: { role: 'narrator', character: 'Mestre' } },
+        trackFiles: [{ participantId: '42', username: 'Diogo', role: 'narrator', character: 'Mestre', filename: '42.webm', offsetMs: 0 }],
+      },
+    },
+    output: {
+      uploadUrls: {
+        mp3: 'https://r2.example.invalid/put/mp3?sig=secret',
+        vtt: 'https://r2.example.invalid/put/vtt?sig=secret',
+        srt: 'https://r2.example.invalid/put/srt?sig=secret',
+        txt: 'https://r2.example.invalid/put/txt?sig=secret',
+        resumoJson: 'https://r2.example.invalid/put/resumo?sig=secret',
+        transcriptJson: 'https://r2.example.invalid/put/tjson?sig=secret',
+        transcriptHtml: 'https://r2.example.invalid/put/thtml?sig=secret',
+      },
+      callbackUrl: `${PUBLIC_URL}/v1/api/pia/jobs/${jobId}/callback`,
+    },
+  };
+}
+
+async function createLinkedAccount(service, account, travelrpgUserId = '42', travelUserHint = 'Mestre', { nowSec } = {}) {
+  const startRes = await callS2s(service, 'POST', '/s2s/travelrpg/link/start', {
+    travelrpgUserId,
+    travelUserHint,
+    state: 'st-123',
+  }, { nowSec });
+  assert.equal(startRes.status, 200);
+  const { authorizeUrl } = startRes.json();
+  const token = authorizeUrl.split('/').pop();
+  const reqInfo = await linkRequest(token);
+  assert.equal(reqInfo.travelUserHint, travelUserHint);
+  const returnUrl = await approve(token, account);
+  const parsedReturn = new URL(returnUrl);
+  const code = parsedReturn.searchParams.get('code');
+  assert.equal(parsedReturn.searchParams.get('state'), 'st-123');
+  const tokenRes = await callS2s(service, 'POST', '/s2s/travelrpg/token', { code, travelrpgUserId }, { nowSec });
+  assert.equal(tokenRes.status, 200);
+  return { token, code, link: tokenRes.json() };
+}
+
+test('S2S retorna 503 quando envs TravelRPG não estão configuradas', async (t) => {
+  await setupDb(t);
+  setTravelRpgEnv(false);
+  const service = createTravelRpgService({ workerReady: () => true });
+  const res = await callS2s(service, 'GET', '/s2s/travelrpg/status?linkId=00000000-0000-0000-0000-000000000000&travelrpgUserId=42');
+  assert.equal(res.status, 503);
+});
+
+test('S2S recusa HMAC inválido, expirado ou de outro segredo', async (t) => {
+  await setupDb(t);
+  setTravelRpgEnv(true);
+  const nowMs = 1_700_000_000_000;
+  const service = createTravelRpgService({ workerReady: () => true, now: () => nowMs });
+
+  const badSig = await callS2s(service, 'POST', '/s2s/travelrpg/link/start',
+    { travelrpgUserId: '42', travelUserHint: 'Mestre', state: 's1' },
+    { nowSec: Math.floor(nowMs / 1000), secret: 'wrong-secret' });
+  assert.equal(badSig.status, 401);
+
+  const expired = await callS2s(service, 'POST', '/s2s/travelrpg/link/start',
+    { travelrpgUserId: '42', travelUserHint: 'Mestre', state: 's1' },
+    { nowSec: Math.floor(nowMs / 1000) - 301 });
+  assert.equal(expired.status, 401);
+});
+
+test('vínculo: hash no banco, code de uso único preso ao travelrpgUserId e deny', async (t) => {
+  const { account } = await setupDb(t);
+  setTravelRpgEnv(true);
+  const service = createTravelRpgService({ workerReady: () => true });
+
+  const { token, code, link } = await createLinkedAccount(service, account, '42', 'Mestre');
+  assert.equal(link.eligible, true);
+  assert.equal(link.piaEmailMasked, 'n***@example.com');
+
+  const { rows: reqRows } = await pool.query('SELECT digest, code_digest FROM pia_server.travelrpg_link_requests');
+  assert.equal(reqRows.length, 1);
+  assert.notEqual(reqRows[0].digest, token);
+  assert.notEqual(reqRows[0].code_digest, code);
+
+  // Code reuse is rejected
+  const reuseRes = await callS2s(service, 'POST', '/s2s/travelrpg/token', { code, travelrpgUserId: '42' });
+  assert.equal(reuseRes.status, 400);
+
+  // Code bound to another travelrpgUserId is rejected
+  const start2 = await callS2s(service, 'POST', '/s2s/travelrpg/link/start', {
+    travelrpgUserId: '42', travelUserHint: 'Mestre', state: 's2',
+  });
+  const token2 = start2.json().authorizeUrl.split('/').pop();
+  const code2 = new URL(await approve(token2, account)).searchParams.get('code');
+  const wrongUserRes = await callS2s(service, 'POST', '/s2s/travelrpg/token', { code: code2, travelrpgUserId: '999' });
+  assert.equal(wrongUserRes.status, 400);
+
+  // Deny returns access_denied and invalidates token
+  const start3 = await callS2s(service, 'POST', '/s2s/travelrpg/link/start', {
+    travelrpgUserId: '42', travelUserHint: 'Mestre', state: 's3',
+  });
+  const token3 = start3.json().authorizeUrl.split('/').pop();
+  const denyUrl = new URL(await deny(token3));
+  assert.equal(denyUrl.searchParams.get('error'), 'access_denied');
+  assert.equal(denyUrl.searchParams.get('state'), 's3');
+  await assert.rejects(() => linkRequest(token3));
+});
+
+test('elegibilidade cobre todos os reasons e isolamento entre usuários (sem object_storage)', async (t) => {
+  const { account } = await setupDb(t);
+  setTravelRpgEnv(true);
+  let workerReadyFlag = true;
+  const service = createTravelRpgService({ workerReady: () => workerReadyFlag });
+
+  // not_linked
+  const notLinked = await getIntegrationStatus(account, { workerReady: true });
+  assert.equal(notLinked.linked, false);
+  assert.equal(notLinked.reason, 'not_linked');
+
+  const { link } = await createLinkedAccount(service, account, '42', 'Mestre');
+
+  // status S2S com outro travelrpgUserId -> not_linked
+  const otherStatus = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=999`);
+  assert.equal(otherStatus.status, 200);
+  assert.equal(otherStatus.json().reason, 'not_linked');
+
+  // pro_required
+  await pool.query('UPDATE pia_server.accounts SET pro = false WHERE id = $1', [account.id]);
+  let st = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=42`);
+  assert.equal(st.json().reason, 'pro_required');
+
+  // server_processing_disabled
+  await pool.query('UPDATE pia_server.accounts SET pro = true, server_processing = false WHERE id = $1', [account.id]);
+  st = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=42`);
+  assert.equal(st.json().reason, 'server_processing_disabled');
+
+  // integration_disabled_in_pia
+  await pool.query('UPDATE pia_server.accounts SET server_processing = true WHERE id = $1', [account.id]);
+  await setIntegrationEnabled(account, false, { workerReady: true });
+  st = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=42`);
+  assert.equal(st.json().reason, 'integration_disabled_in_pia');
+
+  // worker_unavailable
+  await setIntegrationEnabled(account, true, { workerReady: true });
+  workerReadyFlag = false;
+  st = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=42`);
+  assert.equal(st.json().reason, 'worker_unavailable');
+
+  // eligible
+  workerReadyFlag = true;
+  st = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=42`);
+  assert.equal(st.json().eligible, true);
+  assert.equal(st.json().reason, null);
+
+  // unlink por outro usuário é recusado
+  const badUnlink = await callS2s(service, 'POST', '/s2s/travelrpg/unlink', { linkId: link.linkId, travelrpgUserId: '999' });
+  assert.equal(badUnlink.status, 403);
+
+  // link_revoked após unlink
+  await unlinkIntegration(account);
+  st = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=42`);
+  assert.equal(st.json().linked, false);
+  assert.equal(st.json().reason, 'link_revoked');
+});
+
+test('runner: completed, skipped, failed, idempotência, sigilo de URLs, retomada e reenvio de callback', async (t) => {
+  const { account } = await setupDb(t);
+  setTravelRpgEnv(true);
+  process.env.PIA_PODCAST_APP_CONTEXT = JSON.stringify({ url: 'https://worker.invalid', token: 'tok', model: 'm', max_upload_bytes: 100 });
+  const workRoot = mkdtempSync(join(tmpdir(), 'pia-trpg-test-'));
+  t.after(() => {
+    delete process.env.PIA_PODCAST_APP_CONTEXT;
+    rmSync(workRoot, { recursive: true, force: true });
+  });
+
+  let nowMs = 1_700_000_000_000;
+  let workerMode = 'completed';
+  let callbackOk = false;
+  let busyFlag = false;
+  const callbacks = [];
+  const cleared = [];
+
+  const service = createTravelRpgService({
+    workerReady: () => true,
+    workRoot,
+    now: () => nowMs,
+    busy: async () => busyFlag,
+    clearWorker: async (_acc, id) => { cleared.push(id); },
+    downloadArchive: async (_url, dest) => {
+      if (workerMode === 'download_fail') throw new Error('network error');
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(dest, 'fake-zip');
+    },
+    sendCallback: async (url, bodyBuf) => {
+      const payload = JSON.parse(bodyBuf.toString('utf8'));
+      callbacks.push({ url, payload });
+      return callbackOk;
+    },
+    call: async (action, payload, { onProgress }) => {
+      assert.equal(action, 'prepare');
+      assert.equal(payload.travelrpg.uploadUrls.mp3, 'https://r2.example.invalid/put/mp3?sig=secret');
+      await onProgress({ stage: 'Transcrever', index: 4, phase: 'transcribe', percent: 50 });
+      if (workerMode === 'busy_once') {
+        workerMode = 'completed';
+        throw Object.assign(new Error('Ocupado'), { worker: 'busy' });
+      }
+      if (workerMode === 'throw') throw new Error('boom');
+      if (workerMode === 'skipped') {
+        return { status: 'skipped', recordingId: payload.recordingId, code: 'below_minimum_duration', message: 'Curta.' };
+      }
+      return {
+        status: 'completed',
+        recordingId: payload.recordingId,
+        episode: { title: 'A Ponte', suggestions: ['A Ponte'], summaryQuick: 'q', summaryFull: 'f', campaign: 'C', season: 1, episode: 5, durationSeconds: 120, participants: [] },
+        artifacts: { mp3: { uploaded: true, bytes: 10, contentType: 'audio/mpeg', sha256: 'aa' } },
+      };
+    },
+  });
+
+  const { link } = await createLinkedAccount(service, account, '42', 'Mestre', { nowSec: Math.floor(nowMs / 1000) });
+
+  // 1) Idempotência e isolamento de vínculo (com busyFlag = true antes do POST para testar espera)
+  busyFlag = true;
+  const jobId1 = randomUUID();
+  const body1 = sampleJobPayload(jobId1, link.linkId, '42');
+  const sub1 = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', body1, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(sub1.status, 202);
+  const dupSame = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', body1, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(dupSame.status, 202);
+  const dupOther = await callS2s(service, 'POST', '/s2s/travelrpg/jobs', sampleJobPayload(jobId1, link.linkId, '999'), { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(dupOther.status, 403);
+
+  // Espera hasActiveRecording (busyFlag = true) sem processar
+  await service.tick();
+  let get1 = await callS2s(service, 'GET', `/s2s/travelrpg/jobs/${jobId1}`, undefined, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(get1.json().status, 'queued');
+
+  // Worker ocupado na primeira tentativa -> volta para queued, conclui após espera
+  busyFlag = false;
+  workerMode = 'busy_once';
+  await service.tick();
+  get1 = await callS2s(service, 'GET', `/s2s/travelrpg/jobs/${jobId1}`, undefined, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(get1.json().status, 'queued');
+
+  nowMs += 20_000;
+  await service.tick();
+  get1 = await callS2s(service, 'GET', `/s2s/travelrpg/jobs/${jobId1}`, undefined, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(get1.json().status, 'completed');
+  assert.equal(existsSync(join(workRoot, jobId1)), false);
+  assert.ok(cleared.includes(jobId1));
+
+  // sealed_urls apagada e URLs ausentes do banco/saída
+  const { rows: [jobRow1] } = await pool.query('SELECT sealed_urls, callback_status, callback_attempts, request_payload FROM pia_server.travelrpg_jobs WHERE job_id = $1', [jobId1]);
+  assert.equal(jobRow1.sealed_urls, null);
+  assert.equal(jobRow1.callback_status, 'pending');
+  assert.equal(jobRow1.callback_attempts, 1);
+  assert.equal(JSON.stringify(jobRow1.request_payload).includes('secret'), false);
+
+  // Reenvio do callback final: só entrega quando callbackOk = true (e não reenvia processing)
+  const countBefore = callbacks.length;
+  callbackOk = true;
+  nowMs += 35_000;
+  await service.tick();
+  assert.equal(callbacks.length, countBefore + 1);
+  assert.equal(callbacks.at(-1).payload.status, 'completed');
+  const { rows: [deliveredRow] } = await pool.query('SELECT callback_status FROM pia_server.travelrpg_jobs WHERE job_id = $1', [jobId1]);
+  assert.equal(deliveredRow.callback_status, 'delivered');
+
+  // 2) Skipped
+  const jobId2 = randomUUID();
+  workerMode = 'skipped';
+  await callS2s(service, 'POST', '/s2s/travelrpg/jobs', sampleJobPayload(jobId2, link.linkId, '42'), { nowSec: Math.floor(nowMs / 1000) });
+  await service.tick();
+  const get2 = await callS2s(service, 'GET', `/s2s/travelrpg/jobs/${jobId2}`, undefined, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(get2.json().status, 'skipped');
+  assert.equal(get2.json().code, 'below_minimum_duration');
+
+  // 3) Failed (worker_error) + recover() após reinício em processing
+  const jobId3 = randomUUID();
+  workerMode = 'throw';
+  await callS2s(service, 'POST', '/s2s/travelrpg/jobs', sampleJobPayload(jobId3, link.linkId, '42'), { nowSec: Math.floor(nowMs / 1000) });
+  await pool.query("UPDATE pia_server.travelrpg_jobs SET status = 'processing' WHERE job_id = $1", [jobId3]);
+  await service.recover();
+  await service.tick();
+  const get3 = await callS2s(service, 'GET', `/s2s/travelrpg/jobs/${jobId3}`, undefined, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(get3.json().status, 'failed');
+  assert.equal(get3.json().code, 'worker_error');
+});
+
+test('isTravelRpgWorkerReady exige https e certificado TLS legível; 503 não tira elegibilidade', async (t) => {
+  const { account } = await setupDb(t);
+  setTravelRpgEnv(true);
+  const dir = mkdtempSync(join(tmpdir(), 'pia-trpg-cert-'));
+  const certPath = join(dir, 'tls.crt');
+  t.after(() => {
+    try { chmodSync(certPath, 0o600); } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const httpsCtx = JSON.stringify({ url: 'https://worker.invalid', token: 'tok', model: 'm', max_upload_bytes: 100 });
+  const httpCtx = JSON.stringify({ url: 'http://worker.invalid', token: 'tok', model: 'm', max_upload_bytes: 100 });
+
+  // Certificado ausente -> worker_unavailable
+  assert.equal(isTravelRpgWorkerReady({ baseReady: true, appContextRaw: httpsCtx, certPath }), false);
+
+  // URL http -> worker_unavailable
+  writeFileSync(certPath, 'CERT');
+  assert.equal(isTravelRpgWorkerReady({ baseReady: true, appContextRaw: httpCtx, certPath }), false);
+
+  // Certificado legível e https -> ready
+  assert.equal(isTravelRpgWorkerReady({ baseReady: true, appContextRaw: httpsCtx, certPath }), true);
+
+  // Certificado ilegível -> worker_unavailable (exceto se rodando como root)
+  if (process.getuid?.() !== 0) {
+    chmodSync(certPath, 0o000);
+    assert.equal(isTravelRpgWorkerReady({ baseReady: true, appContextRaw: httpsCtx, certPath }), false);
+    chmodSync(certPath, 0o600);
+  }
+
+  // Worker ocupado (503 / busy) mantém conta elegível e job espera na fila
+  const workRoot = mkdtempSync(join(tmpdir(), 'pia-trpg-503-'));
+  t.after(() => rmSync(workRoot, { recursive: true, force: true }));
+  let nowMs = 1_700_000_000_000;
+  let attempts = 0;
+  const service = createTravelRpgService({
+    workerReady: () => isTravelRpgWorkerReady({ baseReady: true, appContextRaw: httpsCtx, certPath }),
+    workRoot,
+    now: () => nowMs,
+    downloadArchive: async (_u, dest) => writeFileSync(dest, 'zip'),
+    sendCallback: async () => true,
+    call: async (_action, payload) => {
+      attempts++;
+      if (attempts === 1) throw Object.assign(new Error('Ocupado'), { worker: 'busy' });
+      return {
+        status: 'completed',
+        recordingId: payload.recordingId,
+        episode: { title: 'Ok', suggestions: ['Ok'], summaryQuick: 'q', summaryFull: 'f', campaign: 'C', season: 1, episode: 1, durationSeconds: 60, participants: [] },
+        artifacts: {},
+      };
+    },
+  });
+
+  const { link } = await createLinkedAccount(service, account, '42', 'Mestre', { nowSec: Math.floor(nowMs / 1000) });
+  const jobId = randomUUID();
+  await callS2s(service, 'POST', '/s2s/travelrpg/jobs', sampleJobPayload(jobId, link.linkId, '42'), { nowSec: Math.floor(nowMs / 1000) });
+
+  await service.tick();
+  const statusRes = await callS2s(service, 'GET', `/s2s/travelrpg/status?linkId=${link.linkId}&travelrpgUserId=42`, undefined, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(statusRes.json().eligible, true);
+  assert.equal(statusRes.json().reason, null);
+  const jobQueued = await callS2s(service, 'GET', `/s2s/travelrpg/jobs/${jobId}`, undefined, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(jobQueued.json().status, 'queued');
+
+  nowMs += 20_000;
+  await service.tick();
+  const jobDone = await callS2s(service, 'GET', `/s2s/travelrpg/jobs/${jobId}`, undefined, { nowSec: Math.floor(nowMs / 1000) });
+  assert.equal(jobDone.json().status, 'completed');
+});

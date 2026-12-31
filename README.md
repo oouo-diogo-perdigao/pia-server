@@ -407,3 +407,11 @@ REGISTRY_USER e REGISTRY_PASSWORD. O registry � acess�vel pela VPN.
 ## Histórico de sessões
 
 Consulte o [catálogo de sessões](docs/session-catalog.md) para localizar gravações e materiais, configurar a sincronização e verificar a implantação.
+
+## Integração TravelRPG (S2S e vínculo)
+
+Para habilitar as rotas `/s2s/travelrpg/*` e o fluxo de vínculo com o TravelRPG, defina as variáveis abaixo no ambiente (sem estas variáveis, as rotas S2S respondem `503` e o restante da PIA continua operando normalmente):
+
+- `PIA_TRAVELRPG_S2S_SECRET`: segredo compartilhado para assinatura HMAC-SHA256 das chamadas S2S e callbacks.
+- `PIA_TRAVELRPG_PUBLIC_URL`: URL base pública do backend do TravelRPG (usada para validar a origem de `callbackUrl`).
+- `PIA_TRAVELRPG_CALLBACK_URL`: URL de retorno do navegador no TravelRPG após autorizar ou recusar o vínculo.
